@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #321910;
+  --color-on-primary: #FFFFFF;
+  --color-primary-container: #4A2E23;
+  --color-on-primary-container: #F7ECE8;
+  --color-secondary: #77583C;
+  --color-on-secondary: #FFFFFF;
+  --color-secondary-container: #EFE3D6;
+  --color-on-secondary-container: #442B12;
+  --color-tertiary: #314B4A;
+  --color-on-tertiary: #FFFFFF;
+  --color-error: #BA1A1A;
+  --color-on-error: #FFFFFF;
+  --color-error-container: #FFDAD6;
+  --color-on-error-container: #93000A;
+  --color-background: #FDF9F3;
+  --color-on-background: #1C1C18;
+  --color-surface: #FDF9F3;
+  --color-surface-dim: #DDDAD4;
+  --color-surface-bright: #FFFFFF;
+  --color-surface-container-lowest: #FFFFFF;
+  --color-surface-container-low: #F7F3ED;
+  --color-surface-container: #F1EDE7;
+  --color-surface-container-high: #EBE8E2;
+  --color-surface-container-highest: #E6E2DC;
+  --color-on-surface: #1C1C18;
+  --color-surface-variant: #E8DFD3;
+  --color-on-surface-variant: #504440;
+  --color-outline: #82746F;
+  --color-outline-variant: #D4C3BD;
+  --color-inverse-surface: #31302D;
+  --color-inverse-on-surface: #F4F0EA;
+  --color-scrim: #000000;
+
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-headline: "Cormorant Garamond", Georgia, serif;
+  --font-title: "Lato", sans-serif;
+  --font-body: "Lato", sans-serif;
+  --font-label: "Lato", sans-serif;
+
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 16px;
+  --spacing-gutter-lg: 24px;
+  --spacing-gutter-xl: 32px;
+  --spacing-section: 64px;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeUp 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* CodePen Inspired GSAP Observer Continuous Scrolling Sections */
+.cinematic-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #1C1C18;
+  color: #FFFFFF;
+  overflow: hidden;
+  user-select: none;
+}
+.cinematic-root section {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  visibility: hidden;
+  overflow: hidden;
+}
+.cinematic-root section.active {
+  visibility: visible;
+}
+.cinematic-root .cinematic-outer,
+.cinematic-root .cinematic-inner {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.cinematic-root .cinematic-bg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
+}
+.cinematic-root .section-heading {
+  font-family: var(--font-display);
+  font-size: clamp(2.2rem, 6vw, 6rem);
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  text-transform: none;
+  color: #FFFFFF;
+  text-shadow: 0 4px 24px rgba(0,0,0,0.5);
+  margin: 0;
+}
+
+/* Scroll Velocity Skew Effect Inspired by CodePen */
+.skewElem {
+  transform-origin: center center;
+  will-change: transform;
+}
+
+

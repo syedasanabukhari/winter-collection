@@ -1,0 +1,6 @@
+{
+  "name": "Zari & Pashm",
+  "description": "Luxury winter clothing and heirloom Kashmiri Pashmina shawls storefront featuring curated collections, styling lookbook, Cash on Delivery checkout, and an AI winter fashion stylist.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
