@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { Download, RotateCcw, Save, Upload } from 'lucide-react';
 import { WebsiteSettings } from '../../data/catalog';
 import { buildBackupPayload } from '../../lib/storage';
@@ -22,20 +22,68 @@ export function AdminSettingsPage() {
   const [form, setForm] = useState<WebsiteSettings>(settings);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setForm(settings);
   }, [settings]);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast({ text, isError });
-    window.setTimeout(() => setToast(null), 4000);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   };
 
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
-    updateSettings(form);
-    showToast('Website content & theme settings saved to storefront.');
+
+    if (!form.storeName.trim()) {
+      showToast('Store name is required.', true);
+      return;
+    }
+    if (!form.logoText.trim()) {
+      showToast('Logo text is required.', true);
+      return;
+    }
+    if (!form.heroTitle.trim()) {
+      showToast('Hero headline is required.', true);
+      return;
+    }
+    if (!form.currency.trim()) {
+      showToast('Store currency code is required (e.g. PKR).', true);
+      return;
+    }
+    const email = form.contactEmail.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('Enter a valid contact email address.', true);
+      return;
+    }
+    const whatsappDigits = form.whatsappNumber.replace(/\D/g, '');
+    if (form.whatsappNumber.trim() && whatsappDigits.length < 7) {
+      showToast('WhatsApp number should contain at least 7 digits.', true);
+      return;
+    }
+    const insta = form.instagramUrl.trim();
+    if (insta && !/^https?:\/\//i.test(insta)) {
+      showToast('Instagram URL must start with https:// or http://.', true);
+      return;
+    }
+
+    try {
+      updateSettings({
+        ...form,
+        whatsappNumber: whatsappDigits || form.whatsappNumber.trim(),
+      });
+      showToast('Website content & theme settings saved to storefront.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save settings.', true);
+    }
   };
 
   const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -70,6 +118,7 @@ export function AdminSettingsPage() {
       {/* Website Content & Branding Settings */}
       <form
         onSubmit={handleSave}
+        noValidate
         className="bg-surface-container-lowest border border-outline-variant rounded-lg p-6 flex flex-col gap-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant pb-4">
@@ -349,9 +398,14 @@ export function AdminSettingsPage() {
         confirmLabel="Restore Defaults"
         onCancel={() => setRestoreConfirmOpen(false)}
         onConfirm={() => {
-          restoreDefaults();
-          setRestoreConfirmOpen(false);
-          showToast('Store data restored to original sample catalog.');
+          try {
+            restoreDefaults();
+            setRestoreConfirmOpen(false);
+            showToast('Store data restored to original sample catalog.');
+          } catch (err) {
+            setRestoreConfirmOpen(false);
+            showToast(err instanceof Error ? err.message : 'Unable to restore defaults.', true);
+          }
         }}
       />
     </div>

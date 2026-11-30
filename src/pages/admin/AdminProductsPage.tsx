@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Product, formatRs } from '../../data/catalog';
 import { useStore } from '../../lib/storeContext';
@@ -18,12 +18,25 @@ export function AdminProductsPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [previewProductId, setPreviewProductId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
+  const previewProduct = useMemo(
+    () => (previewProductId ? rawProducts.find((p) => p.id === previewProductId) ?? null : null),
+    [rawProducts, previewProductId],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   };
 
   const handleSave = (
@@ -65,9 +78,13 @@ export function AdminProductsPage() {
       {toast && (
         <div
           role="status"
-          className="rounded bg-secondary-container text-on-secondary-container border border-outline-variant px-4 py-2.5 text-sm font-body"
+          className={`rounded border px-4 py-2.5 text-sm font-body ${
+            toast.isError
+              ? 'bg-error-container text-on-error-container border-error/30'
+              : 'bg-secondary-container text-on-secondary-container border-outline-variant'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
 
@@ -79,14 +96,25 @@ export function AdminProductsPage() {
           setEditingProduct(p);
           setFormOpen(true);
         }}
-        onView={setPreviewProduct}
+        onView={(p) => setPreviewProductId(p.id)}
         onDelete={(id) => {
-          deleteProduct(id);
-          showToast('Product removed from catalog.');
+          try {
+            deleteProduct(id);
+            showToast('Product removed from catalog.');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Failed to delete product.', true);
+          }
         }}
         onBulkDelete={(ids) => {
-          bulkDeleteProducts(ids);
-          showToast(`Removed ${ids.length} selected product(s).`);
+          try {
+            bulkDeleteProducts(ids);
+            showToast(`Removed ${ids.length} selected product(s).`);
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : 'Failed to delete selected products.',
+              true,
+            );
+          }
         }}
       />
 
@@ -107,7 +135,7 @@ export function AdminProductsPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-scrim/60"
           role="dialog"
           aria-modal="true"
-          onClick={() => setPreviewProduct(null)}
+          onClick={() => setPreviewProductId(null)}
         >
           <div
             className="w-full max-w-lg bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl overflow-hidden"
@@ -119,7 +147,7 @@ export function AdminProductsPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setPreviewProduct(null)}
+                onClick={() => setPreviewProductId(null)}
                 aria-label="Close preview"
                 className="w-8 h-8 rounded-full border border-outline-variant inline-flex items-center justify-center cursor-pointer"
               >

@@ -1,18 +1,46 @@
-import { useMemo, useState } from 'react';
-import { Eye, Search, X } from 'lucide-react';
-import { AdminOrder, OrderStatus, formatRs } from '../../data/catalog';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Edit3, Eye, Search, X } from 'lucide-react';
+import { OrderStatus, formatRs } from '../../data/catalog';
 import { useStore } from '../../lib/storeContext';
 import { ResilientImage } from '../../components/ResilientImage';
 
 const ORDER_STATUSES: OrderStatus[] = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
 
 export function AdminOrdersPage() {
-  const { orders, updateOrderStatus } = useStore();
+  const { orders, updateOrderStatus, updateOrderDetails } = useStore();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
   const [dateFilter, setDateFilter] = useState<'all' | '7d' | '30d'>('all');
-  const [inspecting, setInspecting] = useState<AdminOrder | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [inspectingOrderNumber, setInspectingOrderNumber] = useState<string | null>(null);
+  const [editingDelivery, setEditingDelivery] = useState(false);
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custEmail, setCustEmail] = useState('');
+  const [custCity, setCustCity] = useState('');
+  const [custAddress, setCustAddress] = useState('');
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const inspecting = useMemo(
+    () =>
+      inspectingOrderNumber
+        ? orders.find((o) => o.orderNumber === inspectingOrderNumber) ?? null
+        : null,
+    [orders, inspectingOrderNumber],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -35,12 +63,79 @@ export function AdminOrdersPage() {
   }, [orders, search, statusFilter, dateFilter]);
 
   const handleStatusChange = (orderNumber: string, status: OrderStatus) => {
-    updateOrderStatus(orderNumber, status);
-    if (inspecting?.orderNumber === orderNumber) {
-      setInspecting((prev) => (prev ? { ...prev, status } : null));
+    try {
+      updateOrderStatus(orderNumber, status);
+      showToast(`Order #${orderNumber} marked as ${status}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update order status.', true);
     }
-    setToast(`Order #${orderNumber} marked as ${status}.`);
-    window.setTimeout(() => setToast(null), 3000);
+  };
+
+  const openInspectModal = (orderNumber: string) => {
+    const target = orders.find((o) => o.orderNumber === orderNumber);
+    if (!target) return;
+    setInspectingOrderNumber(orderNumber);
+    setEditingDelivery(false);
+    setDeliveryError(null);
+    setCustName(target.customer.name);
+    setCustPhone(target.customer.phone);
+    setCustEmail(target.customer.email || '');
+    setCustCity(target.customer.city);
+    setCustAddress(target.customer.address);
+  };
+
+  const startDeliveryEdit = () => {
+    if (!inspecting) return;
+    setCustName(inspecting.customer.name);
+    setCustPhone(inspecting.customer.phone);
+    setCustEmail(inspecting.customer.email || '');
+    setCustCity(inspecting.customer.city);
+    setCustAddress(inspecting.customer.address);
+    setDeliveryError(null);
+    setEditingDelivery(true);
+  };
+
+  const handleSaveDelivery = (e: FormEvent) => {
+    e.preventDefault();
+    if (!inspecting) return;
+
+    const cleanName = custName.trim();
+    const cleanPhone = custPhone.trim();
+    const cleanEmail = custEmail.trim();
+    const cleanCity = custCity.trim();
+    const cleanAddress = custAddress.trim();
+
+    if (!cleanName) {
+      setDeliveryError('Customer name is required.');
+      return;
+    }
+    if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
+      setDeliveryError('Enter a valid contact phone number.');
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setDeliveryError('Enter a valid customer email address or leave it blank.');
+      return;
+    }
+    if (!cleanCity || !cleanAddress) {
+      setDeliveryError('Delivery city and address are required.');
+      return;
+    }
+
+    try {
+      updateOrderDetails(inspecting.orderNumber, {
+        name: cleanName,
+        phone: cleanPhone,
+        city: cleanCity,
+        address: cleanAddress,
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+      });
+      setEditingDelivery(false);
+      setDeliveryError(null);
+      showToast(`Delivery details updated for Order #${inspecting.orderNumber}.`);
+    } catch (err) {
+      setDeliveryError(err instanceof Error ? err.message : 'Unable to save delivery details.');
+    }
   };
 
   return (
@@ -91,9 +186,13 @@ export function AdminOrdersPage() {
       {toast && (
         <div
           role="status"
-          className="rounded bg-secondary-container text-on-secondary-container border border-outline-variant px-4 py-2.5 text-sm font-body"
+          className={`rounded border px-4 py-2.5 text-sm font-body ${
+            toast.isError
+              ? 'bg-error-container text-on-error-container border-error/30'
+              : 'bg-secondary-container text-on-secondary-container border-outline-variant'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
 
@@ -158,7 +257,7 @@ export function AdminOrdersPage() {
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => setInspecting(order)}
+                        onClick={() => openInspectModal(order.orderNumber)}
                         aria-label={`View order ${order.orderNumber}`}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-outline-variant text-xs font-label font-bold uppercase tracking-wider hover:border-primary hover:text-primary cursor-pointer"
                       >
@@ -180,7 +279,7 @@ export function AdminOrdersPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-scrim/60"
           role="dialog"
           aria-modal="true"
-          onClick={() => setInspecting(null)}
+          onClick={() => setInspectingOrderNumber(null)}
         >
           <div
             className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl p-6 flex flex-col gap-4"
@@ -197,7 +296,7 @@ export function AdminOrdersPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setInspecting(null)}
+                onClick={() => setInspectingOrderNumber(null)}
                 aria-label="Close order details"
                 className="w-8 h-8 rounded-full border border-outline-variant inline-flex items-center justify-center cursor-pointer"
               >
@@ -205,25 +304,135 @@ export function AdminOrdersPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-surface-container-low border border-outline-variant rounded p-4 text-xs">
-              <div>
-                <span className="font-label font-bold uppercase text-secondary block">Customer</span>
-                <p className="font-title font-bold text-sm text-on-surface mt-0.5">
-                  {inspecting.customer.name}
-                </p>
-                <p className="text-on-surface-variant">{inspecting.customer.phone}</p>
-                {inspecting.customer.email && (
-                  <p className="text-on-surface-variant">{inspecting.customer.email}</p>
+            {editingDelivery ? (
+              <form
+                onSubmit={handleSaveDelivery}
+                noValidate
+                className="bg-surface-container-low border border-outline-variant rounded p-4 flex flex-col gap-3 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-label font-bold uppercase text-secondary">
+                    Edit Customer &amp; Delivery Info
+                  </span>
+                </div>
+
+                {deliveryError && (
+                  <div className="rounded bg-error-container text-on-error-container px-3 py-2 text-xs">
+                    {deliveryError}
+                  </div>
                 )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-[11px] font-bold uppercase text-on-surface-variant">
+                      Customer Name *
+                    </span>
+                    <input
+                      type="text"
+                      value={custName}
+                      onChange={(e) => setCustName(e.target.value)}
+                      className="rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-[11px] font-bold uppercase text-on-surface-variant">
+                      Phone *
+                    </span>
+                    <input
+                      type="text"
+                      value={custPhone}
+                      onChange={(e) => setCustPhone(e.target.value)}
+                      className="rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-[11px] font-bold uppercase text-on-surface-variant">
+                      Email
+                    </span>
+                    <input
+                      type="email"
+                      value={custEmail}
+                      onChange={(e) => setCustEmail(e.target.value)}
+                      className="rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-sm"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-[11px] font-bold uppercase text-on-surface-variant">
+                      City *
+                    </span>
+                    <input
+                      type="text"
+                      value={custCity}
+                      onChange={(e) => setCustCity(e.target.value)}
+                      className="rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-sm"
+                    />
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-[11px] font-bold uppercase text-on-surface-variant">
+                    Delivery Address *
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={custAddress}
+                    onChange={(e) => setCustAddress(e.target.value)}
+                    className="rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingDelivery(false);
+                      setDeliveryError(null);
+                    }}
+                    className="px-3 py-1.5 rounded border border-outline-variant font-label text-[11px] font-bold uppercase cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded bg-primary text-on-primary font-label text-[11px] font-bold uppercase cursor-pointer"
+                  >
+                    Save Details
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="bg-surface-container-low border border-outline-variant rounded p-4 flex flex-col gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <span className="font-label font-bold uppercase text-secondary block">Customer</span>
+                    <p className="font-title font-bold text-sm text-on-surface mt-0.5">
+                      {inspecting.customer.name}
+                    </p>
+                    <p className="text-on-surface-variant">{inspecting.customer.phone}</p>
+                    {inspecting.customer.email && (
+                      <p className="text-on-surface-variant">{inspecting.customer.email}</p>
+                    )}
+                  </div>
+                  <div>
+                    <span className="font-label font-bold uppercase text-secondary block">
+                      Delivery Address
+                    </span>
+                    <p className="text-on-surface mt-0.5">{inspecting.customer.address}</p>
+                    <p className="text-on-surface-variant font-bold">{inspecting.customer.city}</p>
+                  </div>
+                </div>
+                <div className="flex justify-end border-t border-outline-variant/60 pt-2">
+                  <button
+                    type="button"
+                    onClick={startDeliveryEdit}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-outline-variant font-label text-[11px] font-bold uppercase text-on-surface-variant hover:text-primary hover:border-primary cursor-pointer"
+                  >
+                    <Edit3 className="h-3 w-3" aria-hidden="true" />
+                    <span>Edit Delivery Info</span>
+                  </button>
+                </div>
               </div>
-              <div>
-                <span className="font-label font-bold uppercase text-secondary block">
-                  Delivery Address
-                </span>
-                <p className="text-on-surface mt-0.5">{inspecting.customer.address}</p>
-                <p className="text-on-surface-variant font-bold">{inspecting.customer.city}</p>
-              </div>
-            </div>
+            )}
 
             <div className="flex flex-col gap-2">
               <span className="font-label text-xs font-bold uppercase tracking-wider text-secondary">

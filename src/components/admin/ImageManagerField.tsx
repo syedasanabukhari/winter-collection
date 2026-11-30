@@ -1,4 +1,4 @@
-import { ChangeEvent, useState } from 'react';
+import { ChangeEvent, KeyboardEvent, useRef, useState } from 'react';
 import { AlertTriangle, Plus, Star, Trash2, Upload } from 'lucide-react';
 import { deleteImageFromIdb, isValidImageSource, saveImageFileToIdb } from '../../lib/imageDb';
 import { buildReservedSectionMap, normalizeImageUrl } from '../../lib/imageRegistry';
@@ -9,6 +9,8 @@ interface ImageManagerFieldProps {
   images: string[];
   mainImage: string;
   usedImagesByOthers?: Map<string, string>;
+  maxImages?: number;
+  onTrackNewUpload?: (uri: string) => void;
   onChange: (nextImages: string[], nextMain: string) => void;
 }
 
@@ -17,14 +19,18 @@ export function ImageManagerField({
   images,
   mainImage,
   usedImagesByOthers,
+  maxImages,
+  onTrackNewUpload,
   onChange,
 }: ImageManagerFieldProps) {
   const [urlInput, setUrlInput] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const sessionUploadedRef = useRef<Set<string>>(new Set());
 
   const reservedSections = buildReservedSectionMap();
+  const isSingleMode = maxImages === 1;
 
   const handleAddUrl = () => {
     const trimmed = normalizeImageUrl(urlInput);
@@ -34,14 +40,14 @@ export function ImageManagerField({
       return;
     }
 
-    if (images.includes(trimmed)) {
+    if (!isSingleMode && images.includes(trimmed)) {
       setError('This image is already attached to this item.');
       setNotice(null);
       return;
     }
 
     const otherOwner = usedImagesByOthers?.get(trimmed);
-    if (otherOwner && (!mainImage || images.length === 0)) {
+    if (otherOwner && (isSingleMode || !mainImage || images.length === 0)) {
       setError(
         `Duplicate main image prevented: "${otherOwner}" already uses this image. Choose or upload a unique image.`,
       );
@@ -59,9 +65,26 @@ export function ImageManagerField({
           : null,
     );
 
-    const nextImages = [...images, trimmed];
-    onChange(nextImages, mainImage || trimmed);
+    if (isSingleMode) {
+      for (const existing of images) {
+        if (existing !== trimmed && sessionUploadedRef.current.has(existing)) {
+          sessionUploadedRef.current.delete(existing);
+          void deleteImageFromIdb(existing);
+        }
+      }
+      onChange([trimmed], trimmed);
+    } else {
+      const nextImages = [...images, trimmed];
+      onChange(nextImages, mainImage || trimmed);
+    }
     setUrlInput('');
+  };
+
+  const handleUrlKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddUrl();
+    }
   };
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -72,23 +95,38 @@ export function ImageManagerField({
     setNotice(null);
 
     try {
+      const targetFiles = isSingleMode ? files.slice(0, 1) : files;
       const addedUris: string[] = [];
-      for (const file of files) {
+      for (const file of targetFiles) {
         if (!file.type.startsWith('image/')) {
           setError('Only image files (JPG, PNG, WebP) are supported.');
           continue;
         }
         const uri = await saveImageFileToIdb(file);
+        sessionUploadedRef.current.add(uri);
+        onTrackNewUpload?.(uri);
         addedUris.push(uri);
       }
       if (addedUris.length > 0) {
-        const nextImages = [...images, ...addedUris];
-        const nextMain =
-          mainImage && !usedImagesByOthers?.has(mainImage) ? mainImage : addedUris[0];
-        onChange(nextImages, nextMain);
+        if (isSingleMode) {
+          for (const existing of images) {
+            if (sessionUploadedRef.current.has(existing)) {
+              sessionUploadedRef.current.delete(existing);
+              void deleteImageFromIdb(existing);
+            }
+          }
+          onChange([addedUris[0]], addedUris[0]);
+        } else {
+          const nextImages = [...images, ...addedUris];
+          const nextMain =
+            mainImage && !usedImagesByOthers?.has(mainImage) ? mainImage : addedUris[0];
+          onChange(nextImages, nextMain);
+        }
       }
-    } catch {
-      setError('Unable to store uploaded image in IndexedDB.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to store uploaded image in IndexedDB.',
+      );
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -108,7 +146,12 @@ export function ImageManagerField({
   };
 
   const handleRemoveImage = async (target: string) => {
-    await deleteImageFromIdb(target);
+    // Only delete immediately from IndexedDB if this upload was created in the current unsaved session.
+    // Pre-existing saved images are cleaned up only after Save succeeds via collectOrphanedIdbImages.
+    if (sessionUploadedRef.current.has(target)) {
+      sessionUploadedRef.current.delete(target);
+      await deleteImageFromIdb(target);
+    }
     const nextImages = images.filter((img) => img !== target);
     const nextMain =
       mainImage === target
@@ -139,6 +182,7 @@ export function ImageManagerField({
           type="text"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
+          onKeyDown={handleUrlKeyDown}
           placeholder="Paste unique image URL (https://... or /src/assets/images/...)"
           className="flex-1 min-w-[200px] rounded bg-surface-container-lowest border border-outline-variant px-3 py-2 font-body text-sm text-on-surface focus:outline-none focus:border-primary"
         />
@@ -148,7 +192,7 @@ export function ImageManagerField({
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-outline-variant bg-surface-container-low font-label text-xs font-bold uppercase tracking-wider text-on-surface hover:border-primary cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Add URL</span>
+          <span>{isSingleMode ? 'Set URL' : 'Add URL'}</span>
         </button>
 
         <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-primary text-on-primary font-label text-xs font-bold uppercase tracking-wider hover:bg-primary-container transition-colors cursor-pointer">
@@ -157,7 +201,7 @@ export function ImageManagerField({
           <input
             type="file"
             accept="image/*"
-            multiple
+            multiple={!isSingleMode}
             onChange={(e) => void handleFileUpload(e)}
             className="sr-only"
           />
@@ -228,19 +272,26 @@ export function ImageManagerField({
                   )}
                 </div>
                 <div className="p-1.5 bg-surface-container-lowest border-t border-outline-variant flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleSetMain(img)}
-                    className={`inline-flex items-center gap-1 text-[10px] font-label font-bold uppercase cursor-pointer ${
-                      isMain ? 'text-primary' : 'text-on-surface-variant hover:text-primary'
-                    }`}
-                  >
-                    <Star
-                      className={`h-3 w-3 ${isMain ? 'fill-primary text-primary' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>{isMain ? 'Main' : 'Set Main'}</span>
-                  </button>
+                  {!isSingleMode ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSetMain(img)}
+                      className={`inline-flex items-center gap-1 text-[10px] font-label font-bold uppercase cursor-pointer ${
+                        isMain ? 'text-primary' : 'text-on-surface-variant hover:text-primary'
+                      }`}
+                    >
+                      <Star
+                        className={`h-3 w-3 ${isMain ? 'fill-primary text-primary' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{isMain ? 'Main' : 'Set Main'}</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-label font-bold uppercase text-primary">
+                      <Star className="h-3 w-3 fill-primary text-primary" aria-hidden="true" />
+                      <span>Cover</span>
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleRemoveImage(img)}

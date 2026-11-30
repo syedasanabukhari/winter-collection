@@ -1,10 +1,15 @@
-import { CategoryItem } from '../data/catalog';
+import { CategoryItem, Product } from '../data/catalog';
 import { deleteImageFromIdb, isValidImageSource } from './imageDb';
 import {
   collectOrphanedIdbImages,
   findDuplicateCategoryByImage,
 } from './imageRegistry';
-import { readCategoriesStorage, readProductsStorage, writeCategoriesStorage } from './storage';
+import {
+  readCategoriesStorage,
+  readProductsStorage,
+  writeCategoriesStorage,
+  writeProductsStorage,
+} from './storage';
 
 function slugifyCategory(name: string): string {
   return (
@@ -23,8 +28,28 @@ export function getAllCategories(): CategoryItem[] {
 export function createCategoryInStorage(
   input: Omit<CategoryItem, 'id'> & { id?: string },
 ): { categories: CategoryItem[]; created: CategoryItem } {
+  const name = input.name.trim();
+  if (!name) {
+    throw new Error('Category name is required.');
+  }
+
+  const wardrobeGroup = slugifyCategory(input.wardrobeGroup.trim() || name);
   const current = readCategoriesStorage();
-  const baseId = input.id?.trim() || slugifyCategory(input.name);
+
+  const dupName = current.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+  if (dupName) {
+    throw new Error(`Category "${dupName.name}" already exists.`);
+  }
+  const dupSlug = current.find(
+    (c) => c.wardrobeGroup.trim().toLowerCase() === wardrobeGroup.toLowerCase(),
+  );
+  if (dupSlug) {
+    throw new Error(
+      `Category "${dupSlug.name}" already uses the group slug "${wardrobeGroup}". Please choose a unique slug.`,
+    );
+  }
+
+  const baseId = input.id?.trim() || slugifyCategory(name);
   const existingIds = new Set(current.map((c) => c.id));
   let uniqueId = baseId;
   let n = 2;
@@ -44,8 +69,8 @@ export function createCategoryInStorage(
 
   const created: CategoryItem = {
     id: uniqueId,
-    name: input.name.trim(),
-    wardrobeGroup: input.wardrobeGroup.trim() || slugifyCategory(input.name),
+    name,
+    wardrobeGroup,
     description: input.description.trim(),
     image,
     status: input.status,
@@ -59,11 +84,39 @@ export function createCategoryInStorage(
 export function updateCategoryInStorage(
   id: string,
   updates: Partial<CategoryItem>,
-): CategoryItem[] {
+): { categories: CategoryItem[]; products: Product[] } {
   const current = readCategoriesStorage();
   const existing = current.find((c) => c.id === id);
-  if (!existing) return current;
+  if (!existing) {
+    throw new Error('Category record could not be found.');
+  }
 
+  const nextName = updates.name !== undefined ? updates.name.trim() : existing.name;
+  if (!nextName) {
+    throw new Error('Category name is required.');
+  }
+
+  const nextGroup =
+    updates.wardrobeGroup !== undefined
+      ? slugifyCategory(updates.wardrobeGroup.trim() || nextName)
+      : existing.wardrobeGroup;
+
+  const dupName = current.find(
+    (c) => c.id !== id && c.name.trim().toLowerCase() === nextName.toLowerCase(),
+  );
+  if (dupName) {
+    throw new Error(`Category "${dupName.name}" already exists.`);
+  }
+  const dupSlug = current.find(
+    (c) => c.id !== id && c.wardrobeGroup.trim().toLowerCase() === nextGroup.toLowerCase(),
+  );
+  if (dupSlug) {
+    throw new Error(
+      `Category "${dupSlug.name}" already uses the group slug "${nextGroup}". Please choose a unique slug.`,
+    );
+  }
+
+  let nextImage = existing.image;
   if (updates.image !== undefined) {
     const trimmed = updates.image.trim();
     if (!trimmed || !isValidImageSource(trimmed)) {
@@ -73,17 +126,53 @@ export function updateCategoryInStorage(
     if (dup) {
       throw new Error(`Category "${dup.name}" already uses this cover image. Please select a unique image.`);
     }
+    nextImage = trimmed;
   }
 
   const next = current.map((c) =>
-    c.id === id ? { ...c, ...updates, id: c.id } : c,
+    c.id === id
+      ? {
+          ...c,
+          ...updates,
+          id: c.id,
+          name: nextName,
+          wardrobeGroup: nextGroup,
+          image: nextImage,
+          description:
+            updates.description !== undefined ? updates.description.trim() : c.description,
+        }
+      : c,
   );
   writeCategoriesStorage(next);
 
-  if (updates.image && updates.image !== existing.image) {
+  const currentProducts = readProductsStorage();
+  let nextProducts = currentProducts;
+  const groupChanged = nextGroup !== existing.wardrobeGroup;
+  const nameChanged = nextName !== existing.name;
+
+  if (groupChanged || nameChanged) {
+    let productsModified = false;
+    nextProducts = currentProducts.map((p) => {
+      const matchesGroup = p.wardrobeGroup === existing.wardrobeGroup;
+      const matchesName = p.category.trim().toLowerCase() === existing.name.trim().toLowerCase();
+      if (!matchesGroup && !matchesName) return p;
+
+      productsModified = true;
+      return {
+        ...p,
+        wardrobeGroup: matchesGroup && groupChanged ? nextGroup : p.wardrobeGroup,
+        category: matchesName && nameChanged ? nextName : p.category,
+      };
+    });
+    if (productsModified) {
+      writeProductsStorage(nextProducts);
+    }
+  }
+
+  if (nextImage !== existing.image) {
     const orphans = collectOrphanedIdbImages(
       [existing.image],
-      readProductsStorage(),
+      nextProducts,
       next,
     );
     for (const uri of orphans) {
@@ -91,16 +180,19 @@ export function updateCategoryInStorage(
     }
   }
 
-  return next;
+  return { categories: next, products: nextProducts };
 }
 
 export function deleteCategoryInStorage(id: string): CategoryItem[] {
   const current = readCategoriesStorage();
   const target = current.find((c) => c.id === id);
+  if (!target) {
+    throw new Error('Category record could not be found.');
+  }
   const next = current.filter((c) => c.id !== id);
   writeCategoriesStorage(next);
 
-  if (target?.image) {
+  if (target.image) {
     const orphans = collectOrphanedIdbImages(
       [target.image],
       readProductsStorage(),

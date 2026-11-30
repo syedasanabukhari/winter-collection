@@ -49,10 +49,22 @@ export default function App() {
   const [activeCategory, setActiveCategory] = useState<Product['wardrobeGroup'] | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [cartOpen, setCartOpen] = useState(false);
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [shawlModalOpen, setShawlModalOpen] = useState(false);
   const [clientCareTopic, setClientCareTopic] = useState<ClientCareTopic | null>(null);
   const [showCinematicScroll, setShowCinematicScroll] = useState(false);
+
+  const selectedProduct = useMemo(
+    () =>
+      selectedProductId
+        ? activeStoreProducts.find((p) => p.id === selectedProductId) ?? null
+        : null,
+    [activeStoreProducts, selectedProductId],
+  );
+
+  const handleSelectProduct = useCallback((product: Product | null) => {
+    setSelectedProductId(product ? product.id : null);
+  }, []);
 
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
@@ -166,11 +178,11 @@ export default function App() {
         <ShawlCollectionSection
           onOpenShawlCollectionModal={() => setShawlModalOpen(true)}
           onSelectShawlType={handleSelectShawlType}
-          onSelectProduct={setSelectedProduct}
+          onSelectProduct={handleSelectProduct}
         />
 
         <InfiniteDraggableSnapGallery
-          onSelectProduct={setSelectedProduct}
+          onSelectProduct={handleSelectProduct}
           onAddToCart={(product) => handleAddToCart(product)}
         />
 
@@ -185,11 +197,11 @@ export default function App() {
           onClearFilters={handleClearFilters}
           onToggleWishlist={toggleWishlist}
           onAddToCart={(product) => handleAddToCart(product)}
-          onSelectProduct={setSelectedProduct}
+          onSelectProduct={handleSelectProduct}
         />
 
         <GalleryAndFooter
-          onSelectProduct={setSelectedProduct}
+          onSelectProduct={handleSelectProduct}
           onOpenClientCare={setClientCareTopic}
           onNavigateSection={scrollToSection}
           onNavigateAdmin={() => navigatePath('/admin')}
@@ -209,7 +221,7 @@ export default function App() {
       <ProductDetailModal
         product={selectedProduct}
         isWished={selectedProduct ? !!wishlist[selectedProduct.id] : false}
-        onClose={() => setSelectedProduct(null)}
+        onClose={() => setSelectedProductId(null)}
         onToggleWishlist={toggleWishlist}
         onAddToCart={handleAddToCart}
       />
@@ -228,7 +240,7 @@ export default function App() {
       <ErrorBoundary fallback={null}>
         <Chatbot
           onAddToCart={(product) => handleAddToCart(product)}
-          onSelectProduct={setSelectedProduct}
+          onSelectProduct={handleSelectProduct}
         />
       </ErrorBoundary>
 

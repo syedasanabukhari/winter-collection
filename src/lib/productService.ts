@@ -1,11 +1,17 @@
 import { DiscountOffer, Product } from '../data/catalog';
-import { deleteImageFromIdb } from './imageDb';
+import { deleteImageFromIdb, isValidImageSource } from './imageDb';
 import {
   collectOrphanedIdbImages,
   deduplicateImageList,
   validateProductImages,
 } from './imageRegistry';
-import { readCategoriesStorage, readProductsStorage, writeProductsStorage } from './storage';
+import {
+  readCategoriesStorage,
+  readDiscountsStorage,
+  readProductsStorage,
+  writeDiscountsStorage,
+  writeProductsStorage,
+} from './storage';
 
 export function slugifyProductId(title: string): string {
   const base = title
@@ -55,8 +61,8 @@ export function computeEffectiveProducts(
         : product.price;
 
     const discountedPrice = Math.max(
-      100,
-      Math.round((basePrice * (100 - bestDiscount.percentage)) / 100),
+      1,
+      Math.min(basePrice, Math.round((basePrice * (100 - bestDiscount.percentage)) / 100)),
     );
 
     return {
@@ -73,9 +79,42 @@ export function getAllProducts(): Product[] {
   return readProductsStorage();
 }
 
+function cleanupDiscountsForDeletedProducts(deletedIds: Set<string>): DiscountOffer[] {
+  const currentDiscounts = readDiscountsStorage();
+  let changed = false;
+  const nextDiscounts = currentDiscounts.map((d) => {
+    const filtered = d.productIds.filter((pid) => !deletedIds.has(pid));
+    if (filtered.length !== d.productIds.length) {
+      changed = true;
+      return { ...d, productIds: filtered };
+    }
+    return d;
+  });
+  if (changed) {
+    writeDiscountsStorage(nextDiscounts);
+  }
+  return nextDiscounts;
+}
+
 export function createProductInStorage(
   input: Omit<Product, 'id' | 'rating' | 'reviews' | 'createdAt'> & { id?: string },
 ): { products: Product[]; created: Product } {
+  if (!input.name || !input.name.trim()) {
+    throw new Error('Product title is required.');
+  }
+  if (!input.category || !input.category.trim()) {
+    throw new Error('Product category is required.');
+  }
+  if (typeof input.price !== 'number' || !Number.isFinite(input.price) || input.price <= 0) {
+    throw new Error('Enter a valid selling price greater than 0.');
+  }
+  if (typeof input.stock !== 'number' || !Number.isFinite(input.stock) || input.stock < 0) {
+    throw new Error('Stock quantity must be 0 or greater.');
+  }
+  if (input.stylingImage && !isValidImageSource(input.stylingImage)) {
+    throw new Error('Styling look image must be a valid URL, asset path, or uploaded image.');
+  }
+
   const current = readProductsStorage();
   const uniqueId =
     input.id && !current.some((p) => p.id === input.id)
@@ -94,6 +133,8 @@ export function createProductInStorage(
 
   const created: Product = {
     ...input,
+    name: input.name.trim(),
+    category: input.category.trim(),
     id: uniqueId,
     image: validation.cleanedMainImage,
     images: validation.cleanedImages,
@@ -113,7 +154,32 @@ export function updateProductInStorage(
 ): Product[] {
   const current = readProductsStorage();
   const existing = current.find((p) => p.id === id);
-  if (!existing) return current;
+  if (!existing) {
+    throw new Error('Product record could not be found. Please refresh and try again.');
+  }
+
+  const nextName = updates.name !== undefined ? updates.name.trim() : existing.name;
+  const nextCategory = updates.category !== undefined ? updates.category.trim() : existing.category;
+  const nextPrice = updates.price !== undefined ? updates.price : existing.price;
+  const nextStock = updates.stock !== undefined ? updates.stock : existing.stock;
+  const nextStyling =
+    'stylingImage' in updates ? updates.stylingImage : existing.stylingImage;
+
+  if (!nextName) {
+    throw new Error('Product title is required.');
+  }
+  if (!nextCategory) {
+    throw new Error('Product category is required.');
+  }
+  if (typeof nextPrice !== 'number' || !Number.isFinite(nextPrice) || nextPrice <= 0) {
+    throw new Error('Enter a valid selling price greater than 0.');
+  }
+  if (typeof nextStock !== 'number' || !Number.isFinite(nextStock) || nextStock < 0) {
+    throw new Error('Stock quantity must be 0 or greater.');
+  }
+  if (nextStyling && !isValidImageSource(nextStyling)) {
+    throw new Error('Styling look image must be a valid URL, asset path, or uploaded image.');
+  }
 
   const candidateImages =
     updates.images !== undefined
@@ -144,6 +210,8 @@ export function updateProductInStorage(
     return {
       ...p,
       ...updates,
+      name: nextName,
+      category: nextCategory,
       id: p.id,
       image: validation.cleanedMainImage,
       images: validation.cleanedImages,
@@ -164,37 +232,46 @@ export function updateProductInStorage(
   return next;
 }
 
-export function deleteProductInStorage(id: string): Product[] {
+export function deleteProductInStorage(id: string): {
+  products: Product[];
+  discounts: DiscountOffer[];
+} {
   const current = readProductsStorage();
   const target = current.find((p) => p.id === id);
+  if (!target) {
+    throw new Error('Product record could not be found.');
+  }
   const next = current.filter((p) => p.id !== id);
   writeProductsStorage(next);
+  const nextDiscounts = cleanupDiscountsForDeletedProducts(new Set([id]));
 
-  if (target) {
-    const removedUrls = deduplicateImageList([
-      target.image,
-      ...(target.images ?? []),
-      ...(target.stylingImage ? [target.stylingImage] : []),
-    ]);
-    const orphans = collectOrphanedIdbImages(
-      removedUrls,
-      next,
-      readCategoriesStorage(),
-    );
-    for (const uri of orphans) {
-      void deleteImageFromIdb(uri);
-    }
+  const removedUrls = deduplicateImageList([
+    target.image,
+    ...(target.images ?? []),
+    ...(target.stylingImage ? [target.stylingImage] : []),
+  ]);
+  const orphans = collectOrphanedIdbImages(
+    removedUrls,
+    next,
+    readCategoriesStorage(),
+  );
+  for (const uri of orphans) {
+    void deleteImageFromIdb(uri);
   }
 
-  return next;
+  return { products: next, discounts: nextDiscounts };
 }
 
-export function bulkDeleteProductsInStorage(ids: string[]): Product[] {
+export function bulkDeleteProductsInStorage(ids: string[]): {
+  products: Product[];
+  discounts: DiscountOffer[];
+} {
   const toDelete = new Set(ids);
   const current = readProductsStorage();
   const removedProducts = current.filter((p) => toDelete.has(p.id));
   const next = current.filter((p) => !toDelete.has(p.id));
   writeProductsStorage(next);
+  const nextDiscounts = cleanupDiscountsForDeletedProducts(toDelete);
 
   if (removedProducts.length > 0) {
     const removedUrls = deduplicateImageList(
@@ -214,5 +291,5 @@ export function bulkDeleteProductsInStorage(ids: string[]): Product[] {
     }
   }
 
-  return next;
+  return { products: next, discounts: nextDiscounts };
 }

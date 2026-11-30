@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Edit3, Eye, Search, Trash2, X } from 'lucide-react';
 import { CustomerRecord, formatRs } from '../../data/catalog';
 import { useStore } from '../../lib/storeContext';
@@ -7,16 +7,35 @@ import { ConfirmDialog } from '../../components/admin/ConfirmDialog';
 export function AdminCustomersPage() {
   const { customers, orders, updateCustomer, deleteCustomer } = useStore();
   const [search, setSearch] = useState('');
-  const [inspecting, setInspecting] = useState<CustomerRecord | null>(null);
+  const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<CustomerRecord | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editCity, setEditCity] = useState('');
   const [editAddress, setEditAddress] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const inspecting = useMemo(
+    () => (inspectingId ? customers.find((c) => c.id === inspectingId) ?? null : null),
+    [customers, inspectingId],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -32,7 +51,7 @@ export function AdminCustomersPage() {
     return orders.filter(
       (o) =>
         o.customer.phone.replace(/\s+/g, '').toLowerCase() === normPhone ||
-        o.customer.name.toLowerCase() === inspecting.name.toLowerCase(),
+        o.customer.name.trim().toLowerCase() === inspecting.name.trim().toLowerCase(),
     );
   }, [inspecting, orders]);
 
@@ -43,21 +62,50 @@ export function AdminCustomersPage() {
     setEditEmail(c.email || '');
     setEditCity(c.city);
     setEditAddress(c.address);
+    setEditError(null);
   };
 
   const handleSaveEdit = (e: FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    updateCustomer(editing.id, {
-      name: editName.trim(),
-      phone: editPhone.trim(),
-      email: editEmail.trim(),
-      city: editCity.trim(),
-      address: editAddress.trim(),
-    });
-    setToast(`Updated profile for ${editName.trim()}.`);
-    window.setTimeout(() => setToast(null), 3000);
-    setEditing(null);
+
+    const cleanName = editName.trim();
+    const cleanPhone = editPhone.trim();
+    const cleanEmail = editEmail.trim();
+    const cleanCity = editCity.trim();
+    const cleanAddress = editAddress.trim();
+
+    if (!cleanName) {
+      setEditError('Customer name is required.');
+      return;
+    }
+    if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
+      setEditError('Enter a valid contact phone number.');
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setEditError('Enter a valid email address or leave email blank.');
+      return;
+    }
+    if (!cleanCity) {
+      setEditError('Customer city is required.');
+      return;
+    }
+
+    try {
+      updateCustomer(editing.id, {
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        city: cleanCity,
+        address: cleanAddress,
+      });
+      setEditError(null);
+      setEditing(null);
+      showToast(`Updated profile for ${cleanName}.`);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Unable to save customer record.');
+    }
   };
 
   return (
@@ -84,9 +132,13 @@ export function AdminCustomersPage() {
       {toast && (
         <div
           role="status"
-          className="rounded bg-secondary-container text-on-secondary-container border border-outline-variant px-4 py-2.5 text-sm font-body"
+          className={`rounded border px-4 py-2.5 text-sm font-body ${
+            toast.isError
+              ? 'bg-error-container text-on-error-container border-error/30'
+              : 'bg-secondary-container text-on-secondary-container border-outline-variant'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
 
@@ -138,7 +190,7 @@ export function AdminCustomersPage() {
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setInspecting(customer)}
+                          onClick={() => setInspectingId(customer.id)}
                           aria-label={`Inspect ${customer.name}`}
                           className="p-1.5 rounded border border-outline-variant text-on-surface-variant hover:text-primary hover:border-primary cursor-pointer"
                         >
@@ -176,7 +228,7 @@ export function AdminCustomersPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-scrim/60"
           role="dialog"
           aria-modal="true"
-          onClick={() => setInspecting(null)}
+          onClick={() => setInspectingId(null)}
         >
           <div
             className="w-full max-w-lg bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl p-6 flex flex-col gap-4"
@@ -193,7 +245,7 @@ export function AdminCustomersPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setInspecting(null)}
+                onClick={() => setInspectingId(null)}
                 aria-label="Close customer profile"
                 className="w-8 h-8 rounded-full border border-outline-variant inline-flex items-center justify-center cursor-pointer"
               >
@@ -242,48 +294,90 @@ export function AdminCustomersPage() {
             className="w-full max-w-md bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl p-6 flex flex-col gap-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="font-headline text-2xl font-semibold text-on-surface border-b border-outline-variant pb-3">
-              Edit Customer Record
-            </h3>
-            <form onSubmit={handleSaveEdit} className="flex flex-col gap-3">
-              <input
-                type="text"
-                required
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                placeholder="Customer Name"
-                className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                required
-                value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
-                placeholder="Phone"
-                className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
-              />
-              <input
-                type="email"
-                value={editEmail}
-                onChange={(e) => setEditEmail(e.target.value)}
-                placeholder="Email"
-                className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                required
-                value={editCity}
-                onChange={(e) => setEditCity(e.target.value)}
-                placeholder="City"
-                className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
-              />
-              <textarea
-                rows={2}
-                value={editAddress}
-                onChange={(e) => setEditAddress(e.target.value)}
-                placeholder="Address"
-                className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
-              />
+            <div className="flex items-center justify-between border-b border-outline-variant pb-3">
+              <h3 className="font-headline text-2xl font-semibold text-on-surface">
+                Edit Customer Record
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                aria-label="Close edit customer modal"
+                className="w-8 h-8 rounded-full border border-outline-variant inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="rounded bg-error-container text-on-error-container px-3 py-2 text-xs">
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEdit} noValidate className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
+                  Customer Name *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Customer Name"
+                  className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
+                  Phone *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="Phone"
+                  className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
+                  Email
+                </span>
+                <input
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="Email"
+                  className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
+                  City *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editCity}
+                  onChange={(e) => setEditCity(e.target.value)}
+                  placeholder="City"
+                  className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
+                  Delivery Address
+                </span>
+                <textarea
+                  rows={2}
+                  value={editAddress}
+                  onChange={(e) => setEditAddress(e.target.value)}
+                  placeholder="Address"
+                  className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm"
+                />
+              </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -312,10 +406,14 @@ export function AdminCustomersPage() {
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete) {
-            deleteCustomer(pendingDelete.id);
-            setPendingDelete(null);
-            setToast('Customer record removed.');
-            window.setTimeout(() => setToast(null), 3000);
+            try {
+              deleteCustomer(pendingDelete.id);
+              setPendingDelete(null);
+              showToast('Customer record removed.');
+            } catch (err) {
+              setPendingDelete(null);
+              showToast(err instanceof Error ? err.message : 'Unable to delete customer.', true);
+            }
           }
         }}
       />

@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { CategoryItem, Product } from '../../data/catalog';
+import { deleteImageFromIdb, isValidImageSource } from '../../lib/imageDb';
 import { useStore } from '../../lib/storeContext';
 import { validateProductImages } from '../../lib/imageRegistry';
 import { ImageManagerField } from './ImageManagerField';
@@ -58,6 +59,11 @@ export function ProductForm({
   const [stylingImage, setStylingImage] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const sessionUploadsRef = useRef<Set<string>>(new Set());
+  const categoriesRef = useRef<CategoryItem[]>(categories);
+  categoriesRef.current = categories;
+  const lastInitKeyRef = useRef<string | null>(null);
+
   const usedImagesByOthers = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of rawProducts) {
@@ -68,8 +74,19 @@ export function ProductForm({
   }, [rawProducts, initialProduct]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastInitKeyRef.current = null;
+      return;
+    }
+
+    const initKey = `${initialProduct?.id ?? '__new__'}::${shawlMode ? 'shawl' : 'std'}`;
+    if (lastInitKeyRef.current === initKey) {
+      return;
+    }
+    lastInitKeyRef.current = initKey;
+    sessionUploadsRef.current.clear();
     setError(null);
+
     if (initialProduct) {
       setName(initialProduct.name);
       setDescription(initialProduct.description);
@@ -86,7 +103,7 @@ export function ProductForm({
                 initialProduct.originalPrice) *
                 100,
             )
-          : initialProduct.discountPercent ?? 0;
+          : 0;
       setDiscountPercent(String(pct));
       setColor(initialProduct.color);
       setSizesText(initialProduct.sizes.join(', '));
@@ -107,12 +124,13 @@ export function ProductForm({
       setBorderDesign(initialProduct.borderDesign || '');
       setStylingImage(initialProduct.stylingImage || '');
     } else {
+      const latestCats = categoriesRef.current;
       setName('');
       setDescription('');
       setCraftNote('Hand-finished winter piece crafted in small seasonal batches.');
       setOrigin(shawlMode ? 'Kashmir Valley Atelier' : 'Lahore Atelier');
-      setCategory(shawlMode ? 'Embroidered Shawls' : categories[0]?.name || 'Winter Shawls');
-      setWardrobeGroup(shawlMode ? 'shawls' : categories[0]?.wardrobeGroup || 'shawls');
+      setCategory(shawlMode ? 'Embroidered Shawls' : latestCats[0]?.name || 'Winter Shawls');
+      setWardrobeGroup(shawlMode ? 'shawls' : latestCats[0]?.wardrobeGroup || 'shawls');
       setOriginalPrice('');
       setPrice('14500');
       setDiscountPercent('0');
@@ -129,34 +147,132 @@ export function ProductForm({
       setBorderDesign(shawlMode ? 'Four-Sided Unbroken Border' : '');
       setStylingImage('');
     }
-  }, [open, initialProduct, categories, shawlMode]);
+  }, [open, initialProduct, shawlMode]);
 
   if (!open) return null;
 
   const isShawlProduct = shawlMode || wardrobeGroup === 'shawls' || category.toLowerCase().includes('shawl');
 
-  const handlePriceOrDiscountChange = (nextOrigStr: string, nextPctStr: string) => {
+  const shawlCategoryOptions =
+    category && !SHAWL_TYPES_LIST.includes(category)
+      ? [category, ...SHAWL_TYPES_LIST]
+      : SHAWL_TYPES_LIST;
+
+  const hasMatchingWardrobeCategory = categories.some((c) => c.wardrobeGroup === wardrobeGroup);
+
+  const handleCancel = () => {
+    for (const uri of sessionUploadsRef.current) {
+      void deleteImageFromIdb(uri);
+    }
+    sessionUploadsRef.current.clear();
+    onClose();
+  };
+
+  const handleOriginalPriceChange = (nextOrigStr: string) => {
     setOriginalPrice(nextOrigStr);
+    const trimmed = nextOrigStr.trim();
+    if (!trimmed) {
+      setDiscountPercent('0');
+      return;
+    }
+    const orig = Number(trimmed);
+    const pct = Number(discountPercent);
+    const currPrice = Number(price);
+    if (Number.isFinite(orig) && orig > 0) {
+      if (Number.isFinite(pct) && pct > 0 && pct <= 95) {
+        setPrice(String(Math.max(1, Math.round((orig * (100 - pct)) / 100))));
+      } else if (Number.isFinite(currPrice) && currPrice > 0 && orig > currPrice) {
+        setDiscountPercent(String(Math.round(((orig - currPrice) / orig) * 100)));
+      }
+    }
+  };
+
+  const handleDiscountPercentChange = (nextPctStr: string) => {
     setDiscountPercent(nextPctStr);
-    const orig = Number(nextOrigStr);
+    const orig = Number(originalPrice);
     const pct = Number(nextPctStr);
-    if (Number.isFinite(orig) && orig > 0 && Number.isFinite(pct) && pct > 0 && pct < 100) {
-      setPrice(String(Math.round((orig * (100 - pct)) / 100)));
+    if (Number.isFinite(orig) && orig > 0 && Number.isFinite(pct) && pct >= 0 && pct <= 95) {
+      if (pct === 0) {
+        setPrice(String(Math.round(orig)));
+      } else {
+        setPrice(String(Math.max(1, Math.round((orig * (100 - pct)) / 100))));
+      }
+    }
+  };
+
+  const handleSellingPriceChange = (nextPriceStr: string) => {
+    setPrice(nextPriceStr);
+    const orig = Number(originalPrice);
+    const currPrice = Number(nextPriceStr);
+    if (originalPrice.trim() && Number.isFinite(orig) && orig > 0 && Number.isFinite(currPrice) && currPrice > 0) {
+      if (orig > currPrice) {
+        setDiscountPercent(String(Math.round(((orig - currPrice) / orig) * 100)));
+      } else {
+        setDiscountPercent('0');
+      }
+    } else {
+      setDiscountPercent('0');
     }
   };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    const trimmedName = name.trim();
+    const trimmedDesc = description.trim();
+    const trimmedCategory = category.trim();
     const numericPrice = Number(price);
-    const numericOrig = originalPrice.trim() ? Number(originalPrice) : null;
-    const numericStock = Math.max(0, Math.floor(Number(stock) || 0));
+    const hasOrig = originalPrice.trim().length > 0;
+    const numericOrig = hasOrig ? Number(originalPrice) : null;
+    const numericPct = Number(discountPercent);
 
-    if (!name.trim()) {
+    if (!trimmedName) {
       setError('Product title is required.');
       return;
     }
+    if (!trimmedCategory) {
+      setError('Display sub-category label is required.');
+      return;
+    }
+    if (!trimmedDesc) {
+      setError('Product description is required.');
+      return;
+    }
     if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-      setError('Enter a valid selling price in PKR.');
+      setError('Enter a valid selling price greater than 0 PKR.');
+      return;
+    }
+    if (hasOrig && (numericOrig === null || !Number.isFinite(numericOrig) || numericOrig <= 0)) {
+      setError('Enter a valid Original Price or leave it blank.');
+      return;
+    }
+    if (numericOrig !== null && numericOrig <= numericPrice) {
+      setError('Original Price must be greater than Selling Price, or leave Original Price blank.');
+      return;
+    }
+    if (!Number.isFinite(numericPct) || numericPct < 0 || numericPct > 95) {
+      setError('Discount percentage must be between 0% and 95%.');
+      return;
+    }
+
+    const rawStock = Number(stock);
+    if (stock.trim() === '' || !Number.isFinite(rawStock) || rawStock < 0) {
+      setError('Stock quantity must be 0 or greater.');
+      return;
+    }
+    const numericStock = Math.floor(rawStock);
+
+    const parsedSizes = sizesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parsedSizes.length === 0) {
+      setError('Enter at least one size or drape option.');
+      return;
+    }
+
+    const trimmedStyling = stylingImage.trim();
+    if (isShawlProduct && trimmedStyling && !isValidImageSource(trimmedStyling)) {
+      setError('Styling look image must be a valid https:// URL, /src/assets/... path, or uploaded image.');
       return;
     }
 
@@ -171,10 +287,10 @@ export function ProductForm({
       return;
     }
 
-    let computedPct = Number(discountPercent) || 0;
-    if (numericOrig && numericOrig > numericPrice) {
-      computedPct = Math.round(((numericOrig - numericPrice) / numericOrig) * 100);
-    }
+    const computedPct =
+      numericOrig !== null && numericOrig > numericPrice
+        ? Math.round(((numericOrig - numericPrice) / numericOrig) * 100)
+        : 0;
 
     const discountBadge =
       computedPct > 0
@@ -183,26 +299,21 @@ export function ProductForm({
           ? 'New Arrival'
           : 'Atelier Pick';
 
-    const parsedSizes = sizesText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     try {
       onSave(
         {
-          name: name.trim(),
-          description: description.trim() || `${name.trim()} crafted for winter warmth.`,
+          name: trimmedName,
+          description: trimmedDesc,
           craftNote: craftNote.trim(),
           origin: origin.trim() || 'Zari & Pashm Atelier',
-          category: category.trim(),
+          category: trimmedCategory,
           wardrobeGroup: shawlMode ? 'shawls' : wardrobeGroup,
-          price: numericPrice,
-          originalPrice: numericOrig && numericOrig > numericPrice ? numericOrig : null,
+          price: Math.round(numericPrice),
+          originalPrice: numericOrig !== null ? Math.round(numericOrig) : null,
           discount: discountBadge,
           discountPercent: computedPct,
           color: color.trim() || 'neutral',
-          sizes: parsedSizes.length > 0 ? parsedSizes : ['Standard'],
+          sizes: parsedSizes,
           material: material.trim() || 'pure wool',
           stock: numericStock,
           status: numericStock === 0 && status === 'active' ? 'out_of_stock' : status,
@@ -210,16 +321,13 @@ export function ProductForm({
           tag,
           image: imageCheck.cleanedMainImage,
           images: imageCheck.cleanedImages,
-          ...(isShawlProduct
-            ? {
-                embroideryType: embroideryType.trim() || undefined,
-                borderDesign: borderDesign.trim() || undefined,
-                stylingImage: stylingImage.trim() || undefined,
-              }
-            : {}),
+          embroideryType: isShawlProduct ? embroideryType.trim() || undefined : undefined,
+          borderDesign: isShawlProduct ? borderDesign.trim() || undefined : undefined,
+          stylingImage: isShawlProduct ? trimmedStyling || undefined : undefined,
         },
         initialProduct?.id,
       );
+      sessionUploadsRef.current.clear();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save product.');
@@ -232,7 +340,7 @@ export function ProductForm({
       role="dialog"
       aria-modal="true"
       aria-labelledby="product-form-title"
-      onClick={onClose}
+      onClick={handleCancel}
     >
       <div
         className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl p-6 flex flex-col gap-5"
@@ -252,7 +360,7 @@ export function ProductForm({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCancel}
             aria-label="Close form"
             className="w-9 h-9 rounded-full border border-outline-variant inline-flex items-center justify-center text-on-surface hover:border-primary cursor-pointer"
           >
@@ -261,12 +369,12 @@ export function ProductForm({
         </div>
 
         {error && (
-          <div className="rounded bg-error-container text-on-error-container px-4 py-2.5 text-sm">
+          <div role="alert" className="rounded bg-error-container text-on-error-container px-4 py-2.5 text-sm">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="flex flex-col gap-1 sm:col-span-2">
               <span className="font-label text-xs font-bold uppercase tracking-wider text-on-surface-variant">
@@ -295,7 +403,7 @@ export function ProductForm({
                   }}
                   className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 font-body text-sm text-on-surface focus:outline-none focus:border-primary"
                 >
-                  {SHAWL_TYPES_LIST.map((s) => (
+                  {shawlCategoryOptions.map((s) => (
                     <option key={s} value={s}>
                       {s}
                     </option>
@@ -312,6 +420,9 @@ export function ProductForm({
                   }}
                   className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 font-body text-sm text-on-surface focus:outline-none focus:border-primary"
                 >
+                  {!hasMatchingWardrobeCategory && wardrobeGroup && (
+                    <option value={wardrobeGroup}>{category || wardrobeGroup}</option>
+                  )}
                   {categories.map((c) => (
                     <option key={c.id} value={c.wardrobeGroup}>
                       {c.name}
@@ -323,10 +434,11 @@ export function ProductForm({
 
             <label className="flex flex-col gap-1">
               <span className="font-label text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-                Display Sub-Category Label
+                Display Sub-Category Label *
               </span>
               <input
                 type="text"
+                required
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 placeholder="e.g. Pashmina Shawls"
@@ -359,7 +471,7 @@ export function ProductForm({
                 type="number"
                 min={0}
                 value={originalPrice}
-                onChange={(e) => handlePriceOrDiscountChange(e.target.value, discountPercent)}
+                onChange={(e) => handleOriginalPriceChange(e.target.value)}
                 placeholder="Optional"
                 className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 font-body text-sm text-on-surface tabular-nums focus:outline-none focus:border-primary"
               />
@@ -374,7 +486,7 @@ export function ProductForm({
                 min={0}
                 max={95}
                 value={discountPercent}
-                onChange={(e) => handlePriceOrDiscountChange(originalPrice, e.target.value)}
+                onChange={(e) => handleDiscountPercentChange(e.target.value)}
                 className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 font-body text-sm text-on-surface tabular-nums focus:outline-none focus:border-primary"
               />
             </label>
@@ -388,7 +500,7 @@ export function ProductForm({
                 min={1}
                 required
                 value={price}
-                onChange={(e) => setPrice(e.target.value)}
+                onChange={(e) => handleSellingPriceChange(e.target.value)}
                 className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 font-body text-sm text-on-surface tabular-nums focus:outline-none focus:border-primary"
               />
             </label>
@@ -497,10 +609,10 @@ export function ProductForm({
                   Styling Look Image URL
                 </span>
                 <input
-                  type="url"
+                  type="text"
                   value={stylingImage}
                   onChange={(e) => setStylingImage(e.target.value)}
-                  placeholder="https://..."
+                  placeholder="https://... or /src/assets/images/..."
                   className="rounded bg-surface-container-lowest border border-outline-variant px-3 py-2 font-body text-sm text-on-surface focus:outline-none focus:border-primary"
                 />
               </label>
@@ -561,6 +673,9 @@ export function ProductForm({
             images={images}
             mainImage={mainImage}
             usedImagesByOthers={usedImagesByOthers}
+            onTrackNewUpload={(uri) => {
+              sessionUploadsRef.current.add(uri);
+            }}
             onChange={(nextImgs, nextMain) => {
               setImages(nextImgs);
               setMainImage(nextMain);
@@ -570,7 +685,7 @@ export function ProductForm({
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-outline-variant">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCancel}
               className="px-5 py-2.5 rounded border border-outline-variant font-label text-xs font-bold uppercase tracking-wider text-on-surface hover:bg-surface-container cursor-pointer"
             >
               Cancel

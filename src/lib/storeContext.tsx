@@ -39,6 +39,7 @@ import {
   deleteCustomerInStorage,
   recordOrderInStorage,
   updateCustomerInStorage,
+  updateOrderDetailsInStorage,
   updateOrderStatusInStorage,
 } from './orderService';
 import { AdminSession, getAdminSession, logoutAdmin } from './auth';
@@ -93,6 +94,7 @@ interface StoreContextValue {
   // Orders & Customers
   recordCustomerOrder: (order: AdminOrder) => void;
   updateOrderStatus: (orderNumber: string, status: OrderStatus) => void;
+  updateOrderDetails: (orderNumber: string, customer: AdminOrder['customer']) => void;
   updateCustomer: (id: string, updates: Partial<CustomerRecord>) => void;
   deleteCustomer: (id: string) => void;
 
@@ -329,11 +331,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const deleteProduct = useCallback((id: string) => {
-    setRawProducts(deleteProductInStorage(id));
+    const { products: nextProducts, discounts: nextDiscounts } = deleteProductInStorage(id);
+    setRawProducts(nextProducts);
+    setDiscounts(nextDiscounts);
   }, []);
 
   const bulkDeleteProducts = useCallback((ids: string[]) => {
-    setRawProducts(bulkDeleteProductsInStorage(ids));
+    const { products: nextProducts, discounts: nextDiscounts } = bulkDeleteProductsInStorage(ids);
+    setRawProducts(nextProducts);
+    setDiscounts(nextDiscounts);
   }, []);
 
   const createCategory = useCallback((input: Omit<CategoryItem, 'id'> & { id?: string }) => {
@@ -343,7 +349,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateCategory = useCallback((id: string, updates: Partial<CategoryItem>) => {
-    setCategories(updateCategoryInStorage(id, updates));
+    const { categories: nextCategories, products: nextProducts } = updateCategoryInStorage(id, updates);
+    setCategories(nextCategories);
+    setRawProducts(nextProducts);
   }, []);
 
   const deleteCategory = useCallback((id: string) => {
@@ -357,7 +365,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateOrderStatus = useCallback((orderNumber: string, status: OrderStatus) => {
-    setOrders(updateOrderStatusInStorage(orderNumber, status));
+    const { orders: nextOrders, customers: nextCustomers } = updateOrderStatusInStorage(orderNumber, status);
+    setOrders(nextOrders);
+    setCustomers(nextCustomers);
+  }, []);
+
+  const updateOrderDetails = useCallback((orderNumber: string, customer: AdminOrder['customer']) => {
+    setOrders(updateOrderDetailsInStorage(orderNumber, customer));
   }, []);
 
   const updateCustomer = useCallback((id: string, updates: Partial<CustomerRecord>) => {
@@ -369,40 +383,84 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const upsertDiscount = useCallback((discount: DiscountOffer) => {
-    setDiscounts((prev) => {
-      const exists = prev.some((d) => d.id === discount.id);
-      const next = exists
-        ? prev.map((d) => (d.id === discount.id ? discount : d))
-        : [discount, ...prev];
-      writeDiscountsStorage(next);
-      return next;
-    });
+    const title = discount.title.trim();
+    const code = discount.code.trim().toUpperCase();
+    if (!title) {
+      throw new Error('Discount campaign title is required.');
+    }
+    if (!code) {
+      throw new Error('Promo code is required.');
+    }
+    if (!Number.isFinite(discount.percentage) || discount.percentage < 1 || discount.percentage > 90) {
+      throw new Error('Discount percentage must be between 1% and 90%.');
+    }
+    if (discount.startDate && discount.expiryDate && discount.expiryDate < discount.startDate) {
+      throw new Error('Expiry date cannot be earlier than the start date.');
+    }
+
+    const current = readDiscountsStorage();
+    const dupCode = current.find(
+      (d) => d.id !== discount.id && d.code.trim().toUpperCase() === code,
+    );
+    if (dupCode) {
+      throw new Error(`Promo code "${code}" is already used by "${dupCode.title}".`);
+    }
+
+    const sanitized: DiscountOffer = {
+      ...discount,
+      title,
+      code,
+      percentage: Math.round(discount.percentage),
+      bannerText: discount.bannerText.trim() || `${Math.round(discount.percentage)}% ${title}`,
+    };
+
+    const exists = current.some((d) => d.id === sanitized.id);
+    const next = exists
+      ? current.map((d) => (d.id === sanitized.id ? sanitized : d))
+      : [sanitized, ...current];
+    writeDiscountsStorage(next);
+    setDiscounts(next);
   }, []);
 
   const deleteDiscount = useCallback((id: string) => {
-    setDiscounts((prev) => {
-      const next = prev.filter((d) => d.id !== id);
-      writeDiscountsStorage(next);
-      return next;
-    });
+    const current = readDiscountsStorage();
+    if (!current.some((d) => d.id === id)) {
+      throw new Error('Discount campaign could not be found.');
+    }
+    const next = current.filter((d) => d.id !== id);
+    writeDiscountsStorage(next);
+    setDiscounts(next);
   }, []);
 
   const updateSettings = useCallback((nextSettings: WebsiteSettings) => {
+    if (!nextSettings.storeName.trim()) {
+      throw new Error('Store name is required.');
+    }
+    if (!nextSettings.currency.trim()) {
+      throw new Error('Store currency is required.');
+    }
     writeSettingsStorage(nextSettings);
-    setSettings(nextSettings);
+    setSettings(readSettingsStorage());
   }, []);
 
   const importBackup = useCallback((rawJson: string) => {
-    const result = validateAndImportBackup(rawJson);
-    if (result.ok) {
-      if (result.imported.products) setRawProducts(result.imported.products);
-      if (result.imported.categories) setCategories(result.imported.categories);
-      if (result.imported.orders) setOrders(result.imported.orders);
-      if (result.imported.customers) setCustomers(result.imported.customers);
-      if (result.imported.discounts) setDiscounts(result.imported.discounts);
-      if (result.imported.settings) setSettings(result.imported.settings);
+    try {
+      const result = validateAndImportBackup(rawJson);
+      if (result.ok) {
+        if (result.imported.products) setRawProducts(readProductsStorage());
+        if (result.imported.categories) setCategories(readCategoriesStorage());
+        if (result.imported.orders) setOrders(readOrdersStorage());
+        if (result.imported.customers) setCustomers(readCustomersStorage());
+        if (result.imported.discounts) setDiscounts(readDiscountsStorage());
+        if (result.imported.settings) setSettings(readSettingsStorage());
+      }
+      return { ok: result.ok, message: result.message };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to import backup data.',
+      };
     }
-    return { ok: result.ok, message: result.message };
   }, []);
 
   const restoreDefaults = useCallback(() => {
@@ -452,6 +510,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     deleteCategory,
     recordCustomerOrder,
     updateOrderStatus,
+    updateOrderDetails,
     updateCustomer,
     deleteCustomer,
     upsertDiscount,

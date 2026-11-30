@@ -84,8 +84,16 @@ function safeGetStorageItem(key: string): string | null {
 function safeSetStorageItem(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage quota or private-mode security errors
+    const verify = localStorage.getItem(key);
+    if (verify !== value) {
+      throw new Error('Storage verification failed after write.');
+    }
+  } catch (err) {
+    const message =
+      err instanceof Error && err.name === 'QuotaExceededError'
+        ? 'Browser storage quota exceeded. Please export a backup or remove unused media.'
+        : 'Unable to persist changes to browser storage. Please ensure storage is enabled.';
+    throw new Error(message);
   }
 }
 
@@ -205,6 +213,68 @@ export function isValidSettings(item: unknown): item is WebsiteSettings {
   return typeof s.storeName === 'string' && typeof s.currency === 'string';
 }
 
+function normalizeSettings(raw: Partial<WebsiteSettings>): WebsiteSettings {
+  const merged = { ...INITIAL_WEBSITE_SETTINGS, ...raw };
+  const validAccent =
+    merged.accentTone === 'forest' || merged.accentTone === 'walnut'
+      ? merged.accentTone
+      : 'espresso';
+  return {
+    ...merged,
+    storeName:
+      typeof merged.storeName === 'string' && merged.storeName.trim()
+        ? merged.storeName.trim()
+        : INITIAL_WEBSITE_SETTINGS.storeName,
+    logoText:
+      typeof merged.logoText === 'string'
+        ? merged.logoText.trim()
+        : INITIAL_WEBSITE_SETTINGS.logoText,
+    logoImage:
+      typeof merged.logoImage === 'string' ? merged.logoImage.trim() : '',
+    announcementBanner:
+      typeof merged.announcementBanner === 'string'
+        ? merged.announcementBanner.trim()
+        : INITIAL_WEBSITE_SETTINGS.announcementBanner,
+    whatsappNumber:
+      typeof merged.whatsappNumber === 'string'
+        ? merged.whatsappNumber.trim()
+        : INITIAL_WEBSITE_SETTINGS.whatsappNumber,
+    contactPhone:
+      typeof merged.contactPhone === 'string'
+        ? merged.contactPhone.trim()
+        : INITIAL_WEBSITE_SETTINGS.contactPhone,
+    contactEmail:
+      typeof merged.contactEmail === 'string'
+        ? merged.contactEmail.trim()
+        : INITIAL_WEBSITE_SETTINGS.contactEmail,
+    instagramUrl:
+      typeof merged.instagramUrl === 'string'
+        ? merged.instagramUrl.trim()
+        : INITIAL_WEBSITE_SETTINGS.instagramUrl,
+    storeDescription:
+      typeof merged.storeDescription === 'string'
+        ? merged.storeDescription.trim()
+        : INITIAL_WEBSITE_SETTINGS.storeDescription,
+    heroEyebrow:
+      typeof merged.heroEyebrow === 'string'
+        ? merged.heroEyebrow.trim()
+        : INITIAL_WEBSITE_SETTINGS.heroEyebrow,
+    heroTitle:
+      typeof merged.heroTitle === 'string' && merged.heroTitle.trim()
+        ? merged.heroTitle.trim()
+        : INITIAL_WEBSITE_SETTINGS.heroTitle,
+    heroSubtitle:
+      typeof merged.heroSubtitle === 'string'
+        ? merged.heroSubtitle.trim()
+        : INITIAL_WEBSITE_SETTINGS.heroSubtitle,
+    currency:
+      typeof merged.currency === 'string' && merged.currency.trim()
+        ? merged.currency.trim().toUpperCase()
+        : INITIAL_WEBSITE_SETTINGS.currency,
+    accentTone: validAccent,
+  };
+}
+
 function isExpiredAidaUrl(url: string | undefined): boolean {
   return typeof url === 'string' && url.includes('lh3.googleusercontent.com/aida/');
 }
@@ -308,12 +378,20 @@ export function readProductsStorage(): Product[] {
   if (!isBrowser()) return PRODUCTS;
   const parsed = safeParseArray(safeGetStorageItem(STORAGE_KEYS.PRODUCTS), isValidProduct);
   if (parsed === null) {
-    writeProductsStorage(PRODUCTS);
+    try {
+      writeProductsStorage(PRODUCTS);
+    } catch {
+      // Fallback safely on initial read
+    }
     return PRODUCTS;
   }
   const { migrated, changed } = migrateLegacyProductImages(parsed);
   if (changed) {
-    writeProductsStorage(migrated);
+    try {
+      writeProductsStorage(migrated);
+    } catch {
+      // Ignore best-effort legacy migration write errors
+    }
   }
   return migrated;
 }
@@ -333,38 +411,66 @@ export function readCategoriesStorage(): CategoryItem[] {
   if (!isBrowser()) return INITIAL_CATEGORIES;
   const parsed = safeParseArray(safeGetStorageItem(STORAGE_KEYS.CATEGORIES), isValidCategory);
   if (parsed === null) {
-    writeCategoriesStorage(INITIAL_CATEGORIES);
+    try {
+      writeCategoriesStorage(INITIAL_CATEGORIES);
+    } catch {
+      // Ignore initial seed write errors
+    }
     return INITIAL_CATEGORIES;
   }
   const { migrated, changed } = migrateLegacyCategoryImages(parsed);
   if (changed) {
-    writeCategoriesStorage(migrated);
+    try {
+      writeCategoriesStorage(migrated);
+    } catch {
+      // Ignore best-effort migration write errors
+    }
   }
   return migrated;
 }
 
 export function writeCategoriesStorage(categories: CategoryItem[]): void {
   if (!isBrowser()) return;
-  safeSetStorageItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(categories));
+  const seen = new Set<string>();
+  const deduped = categories.filter((c) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+  safeSetStorageItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(deduped));
 }
 
 export function readOrdersStorage(): AdminOrder[] {
   if (!isBrowser()) return INITIAL_ORDERS;
   const parsed = safeParseArray(safeGetStorageItem(STORAGE_KEYS.ORDERS), isValidOrder);
   if (parsed === null) {
-    writeOrdersStorage(INITIAL_ORDERS);
+    try {
+      writeOrdersStorage(INITIAL_ORDERS);
+    } catch {
+      // Ignore initial seed write errors
+    }
     return INITIAL_ORDERS;
   }
   const { migrated, changed } = migrateLegacyOrderImages(parsed);
   if (changed) {
-    writeOrdersStorage(migrated);
+    try {
+      writeOrdersStorage(migrated);
+    } catch {
+      // Ignore best-effort migration write errors
+    }
   }
   return migrated;
 }
 
 export function writeOrdersStorage(orders: AdminOrder[]): void {
   if (!isBrowser()) return;
-  safeSetStorageItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+  const seen = new Set<string>();
+  const deduped = orders.filter((o) => {
+    if (seen.has(o.orderNumber)) return false;
+    seen.add(o.orderNumber);
+    return true;
+  });
+  safeSetStorageItem(STORAGE_KEYS.ORDERS, JSON.stringify(deduped));
 }
 
 export function readCustomersStorage(): CustomerRecord[] {
@@ -372,7 +478,11 @@ export function readCustomersStorage(): CustomerRecord[] {
   const parsed = safeParseArray(safeGetStorageItem(STORAGE_KEYS.CUSTOMERS), isValidCustomer);
   if (parsed === null) {
     const derived = deriveCustomersFromOrders(readOrdersStorage());
-    writeCustomersStorage(derived);
+    try {
+      writeCustomersStorage(derived);
+    } catch {
+      // Ignore initial seed write errors
+    }
     return derived;
   }
   return parsed;
@@ -380,14 +490,24 @@ export function readCustomersStorage(): CustomerRecord[] {
 
 export function writeCustomersStorage(customers: CustomerRecord[]): void {
   if (!isBrowser()) return;
-  safeSetStorageItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers));
+  const seen = new Set<string>();
+  const deduped = customers.filter((c) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+  safeSetStorageItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(deduped));
 }
 
 export function readDiscountsStorage(): DiscountOffer[] {
   if (!isBrowser()) return INITIAL_DISCOUNTS;
   const parsed = safeParseArray(safeGetStorageItem(STORAGE_KEYS.DISCOUNTS), isValidDiscount);
   if (parsed === null) {
-    writeDiscountsStorage(INITIAL_DISCOUNTS);
+    try {
+      writeDiscountsStorage(INITIAL_DISCOUNTS);
+    } catch {
+      // Ignore initial seed write errors
+    }
     return INITIAL_DISCOUNTS;
   }
   return parsed.map(normalizeDiscount);
@@ -395,7 +515,13 @@ export function readDiscountsStorage(): DiscountOffer[] {
 
 export function writeDiscountsStorage(discounts: DiscountOffer[]): void {
   if (!isBrowser()) return;
-  safeSetStorageItem(STORAGE_KEYS.DISCOUNTS, JSON.stringify(discounts));
+  const seen = new Set<string>();
+  const deduped = discounts.filter((d) => {
+    if (seen.has(d.id)) return false;
+    seen.add(d.id);
+    return true;
+  });
+  safeSetStorageItem(STORAGE_KEYS.DISCOUNTS, JSON.stringify(deduped));
 }
 
 export function readSettingsStorage(): WebsiteSettings {
@@ -403,66 +529,31 @@ export function readSettingsStorage(): WebsiteSettings {
   try {
     const raw = safeGetStorageItem(STORAGE_KEYS.WEBSITE_SETTINGS);
     if (!raw) {
-      writeSettingsStorage(INITIAL_WEBSITE_SETTINGS);
+      try {
+        writeSettingsStorage(INITIAL_WEBSITE_SETTINGS);
+      } catch {
+        // Ignore initial seed write errors
+      }
       return INITIAL_WEBSITE_SETTINGS;
     }
     const parsed = JSON.parse(raw);
     if (isValidSettings(parsed)) {
-      const merged = { ...INITIAL_WEBSITE_SETTINGS, ...parsed };
-      return {
-        ...merged,
-        storeName:
-          typeof merged.storeName === 'string' && merged.storeName
-            ? merged.storeName
-            : INITIAL_WEBSITE_SETTINGS.storeName,
-        logoText:
-          typeof merged.logoText === 'string'
-            ? merged.logoText
-            : INITIAL_WEBSITE_SETTINGS.logoText,
-        announcementBanner:
-          typeof merged.announcementBanner === 'string'
-            ? merged.announcementBanner
-            : INITIAL_WEBSITE_SETTINGS.announcementBanner,
-        whatsappNumber:
-          typeof merged.whatsappNumber === 'string'
-            ? merged.whatsappNumber
-            : INITIAL_WEBSITE_SETTINGS.whatsappNumber,
-        contactPhone:
-          typeof merged.contactPhone === 'string'
-            ? merged.contactPhone
-            : INITIAL_WEBSITE_SETTINGS.contactPhone,
-        contactEmail:
-          typeof merged.contactEmail === 'string'
-            ? merged.contactEmail
-            : INITIAL_WEBSITE_SETTINGS.contactEmail,
-        storeDescription:
-          typeof merged.storeDescription === 'string'
-            ? merged.storeDescription
-            : INITIAL_WEBSITE_SETTINGS.storeDescription,
-        heroEyebrow:
-          typeof merged.heroEyebrow === 'string'
-            ? merged.heroEyebrow
-            : INITIAL_WEBSITE_SETTINGS.heroEyebrow,
-        heroTitle:
-          typeof merged.heroTitle === 'string'
-            ? merged.heroTitle
-            : INITIAL_WEBSITE_SETTINGS.heroTitle,
-        heroSubtitle:
-          typeof merged.heroSubtitle === 'string'
-            ? merged.heroSubtitle
-            : INITIAL_WEBSITE_SETTINGS.heroSubtitle,
-      };
+      return normalizeSettings(parsed);
     }
   } catch {
     // Recover from corrupted JSON
   }
-  writeSettingsStorage(INITIAL_WEBSITE_SETTINGS);
+  try {
+    writeSettingsStorage(INITIAL_WEBSITE_SETTINGS);
+  } catch {
+    // Ignore initial seed write errors
+  }
   return INITIAL_WEBSITE_SETTINGS;
 }
 
 export function writeSettingsStorage(settings: WebsiteSettings): void {
   if (!isBrowser()) return;
-  safeSetStorageItem(STORAGE_KEYS.WEBSITE_SETTINGS, JSON.stringify(settings));
+  safeSetStorageItem(STORAGE_KEYS.WEBSITE_SETTINGS, JSON.stringify(normalizeSettings(settings)));
 }
 
 export interface StoreBackupPayload {

@@ -1,9 +1,9 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Edit3, Eye, EyeOff, Plus, Trash2, X } from 'lucide-react';
 import { CategoryItem } from '../../data/catalog';
 import { useStore } from '../../lib/storeContext';
 import { findDuplicateCategoryByImage } from '../../lib/imageRegistry';
-import { isValidImageSource } from '../../lib/imageDb';
+import { deleteImageFromIdb, isValidImageSource } from '../../lib/imageDb';
 import { ResilientImage } from '../../components/ResilientImage';
 import { ImageManagerField } from '../../components/admin/ImageManagerField';
 import { ConfirmDialog } from '../../components/admin/ConfirmDialog';
@@ -20,8 +20,17 @@ export function AdminCategoriesPage() {
   const [images, setImages] = useState<string[]>([]);
   const [mainImage, setMainImage] = useState('');
   const [pendingDelete, setPendingDelete] = useState<CategoryItem | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const sessionUploadedRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const usedCategoryImages = useMemo(() => {
     const map = new Map<string, string>();
@@ -32,12 +41,28 @@ export function AdminCategoriesPage() {
     return map;
   }, [categories, editing]);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3200);
+  const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
+  };
+
+  const cleanupUnsavedUploads = () => {
+    for (const uri of sessionUploadedRef.current) {
+      void deleteImageFromIdb(uri);
+    }
+    sessionUploadedRef.current = [];
+  };
+
+  const closeModal = () => {
+    cleanupUnsavedUploads();
+    setFormError(null);
+    setModalOpen(false);
+    setEditing(null);
   };
 
   const openCreate = () => {
+    sessionUploadedRef.current = [];
     setEditing(null);
     setName('');
     setWardrobeGroup('');
@@ -50,6 +75,7 @@ export function AdminCategoriesPage() {
   };
 
   const openEdit = (cat: CategoryItem) => {
+    sessionUploadedRef.current = [];
     setEditing(cat);
     setName(cat.name);
     setWardrobeGroup(cat.wardrobeGroup);
@@ -63,7 +89,38 @@ export function AdminCategoriesPage() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setFormError('Category name is required.');
+      return;
+    }
+
+    const slug =
+      (wardrobeGroup.trim() || cleanName)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'winter-wear';
+
+    const dupName = categories.find(
+      (c) => (!editing || c.id !== editing.id) && c.name.trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (dupName) {
+      setFormError(`Category "${dupName.name}" already exists.`);
+      return;
+    }
+
+    const dupSlug = categories.find(
+      (c) =>
+        (!editing || c.id !== editing.id) &&
+        c.wardrobeGroup.trim().toLowerCase() === slug.toLowerCase(),
+    );
+    if (dupSlug) {
+      setFormError(
+        `Category "${dupSlug.name}" already uses the group slug "${slug}". Please choose a unique slug.`,
+      );
+      return;
+    }
+
     const candidateImage = (mainImage || images[0] || '').trim();
     if (!candidateImage || !isValidImageSource(candidateImage)) {
       setFormError('Please upload or enter a valid cover image for this category.');
@@ -75,34 +132,37 @@ export function AdminCategoriesPage() {
       return;
     }
 
-    const slug =
-      (wardrobeGroup.trim() || name.trim())
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'winter-wear';
-
     try {
       if (editing) {
         updateCategory(editing.id, {
-          name: name.trim(),
+          name: cleanName,
           wardrobeGroup: slug,
           description: description.trim(),
           status,
           image: candidateImage,
         });
-        showToast(`Updated category "${name.trim()}".`);
+        showToast(`Updated category "${cleanName}".`);
       } else {
         createCategory({
-          name: name.trim(),
+          name: cleanName,
           wardrobeGroup: slug,
-          description: description.trim() || `Explore curated ${name.trim()} pieces.`,
+          description: description.trim() || `Explore curated ${cleanName} pieces.`,
           status,
           image: candidateImage,
         });
-        showToast(`Created category "${name.trim()}" on the storefront.`);
+        showToast(`Created category "${cleanName}" on the storefront.`);
       }
+
+      // Discard any session uploads that were replaced before Save
+      for (const uri of sessionUploadedRef.current) {
+        if (uri !== candidateImage) {
+          void deleteImageFromIdb(uri);
+        }
+      }
+      sessionUploadedRef.current = [];
       setFormError(null);
       setModalOpen(false);
+      setEditing(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save category.');
     }
@@ -129,9 +189,13 @@ export function AdminCategoriesPage() {
       {toast && (
         <div
           role="status"
-          className="rounded bg-secondary-container text-on-secondary-container border border-outline-variant px-4 py-2.5 text-sm font-body"
+          className={`rounded border px-4 py-2.5 text-sm font-body ${
+            toast.isError
+              ? 'bg-error-container text-on-error-container border-error/30'
+              : 'bg-secondary-container text-on-secondary-container border-outline-variant'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
 
@@ -186,11 +250,20 @@ export function AdminCategoriesPage() {
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-outline-variant">
                   <button
                     type="button"
-                    onClick={() =>
-                      updateCategory(cat.id, {
-                        status: cat.status === 'active' ? 'hidden' : 'active',
-                      })
-                    }
+                    onClick={() => {
+                      const nextStatus = cat.status === 'active' ? 'hidden' : 'active';
+                      try {
+                        updateCategory(cat.id, { status: nextStatus });
+                        showToast(
+                          `Category "${cat.name}" is now ${nextStatus === 'active' ? 'visible' : 'hidden'}.`,
+                        );
+                      } catch (err) {
+                        showToast(
+                          err instanceof Error ? err.message : 'Unable to update category.',
+                          true,
+                        );
+                      }
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-outline-variant text-xs font-label font-bold uppercase tracking-wider text-on-surface hover:border-primary cursor-pointer"
                   >
                     {cat.status === 'active' ? (
@@ -237,7 +310,7 @@ export function AdminCategoriesPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-scrim/60"
           role="dialog"
           aria-modal="true"
-          onClick={() => setModalOpen(false)}
+          onClick={closeModal}
         >
           <div
             className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl p-6 flex flex-col gap-4"
@@ -249,7 +322,7 @@ export function AdminCategoriesPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 aria-label="Close category modal"
                 className="w-8 h-8 rounded-full border border-outline-variant inline-flex items-center justify-center cursor-pointer"
               >
@@ -257,7 +330,7 @@ export function AdminCategoriesPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
               <label className="flex flex-col gap-1">
                 <span className="font-label text-xs font-bold uppercase tracking-wider text-on-surface-variant">
                   Category Name *
@@ -325,6 +398,12 @@ export function AdminCategoriesPage() {
                 images={images}
                 mainImage={mainImage}
                 usedImagesByOthers={usedCategoryImages}
+                maxImages={1}
+                onTrackNewUpload={(uri) => {
+                  if (!sessionUploadedRef.current.includes(uri)) {
+                    sessionUploadedRef.current.push(uri);
+                  }
+                }}
                 onChange={(nextImgs, nextMain) => {
                   setImages(nextImgs);
                   setMainImage(nextMain);
@@ -334,7 +413,7 @@ export function AdminCategoriesPage() {
               <div className="flex justify-end gap-2 pt-3 border-t border-outline-variant">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeModal}
                   className="px-4 py-2 rounded border border-outline-variant font-label text-xs font-bold uppercase tracking-wider cursor-pointer"
                 >
                   Cancel
@@ -359,9 +438,15 @@ export function AdminCategoriesPage() {
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete) {
-            deleteCategory(pendingDelete.id);
-            showToast(`Category "${pendingDelete.name}" deleted.`);
-            setPendingDelete(null);
+            try {
+              const deletedName = pendingDelete.name;
+              deleteCategory(pendingDelete.id);
+              setPendingDelete(null);
+              showToast(`Category "${deletedName}" deleted.`);
+            } catch (err) {
+              setPendingDelete(null);
+              showToast(err instanceof Error ? err.message : 'Unable to delete category.', true);
+            }
           }
         }}
       />

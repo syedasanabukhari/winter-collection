@@ -27,12 +27,20 @@ export function Header({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const activePromo = discounts.find(
-    (d) => d.active && typeof d.bannerText === 'string' && d.bannerText.trim().length > 0,
+    (d) =>
+      d.active &&
+      typeof d.bannerText === 'string' &&
+      d.bannerText.trim().length > 0 &&
+      (!d.startDate || d.startDate <= todayIso) &&
+      (!d.expiryDate || d.expiryDate >= todayIso),
   );
-  const bannerMessage = activePromo
-    ? `${settings.announcementBanner} · ${activePromo.bannerText} (${activePromo.code || 'WINTER'})`
-    : settings.announcementBanner;
+  const baseBanner = settings.announcementBanner.trim();
+  const promoBanner = activePromo
+    ? `${activePromo.bannerText.trim()} (${activePromo.code || 'WINTER'})`
+    : '';
+  const bannerMessage = [baseBanner, promoBanner].filter(Boolean).join(' · ');
 
   const customExtraCategories = activeCategories.filter(
     (c) => !['shawls', 'sweaters', 'suits'].includes(c.wardrobeGroup),
@@ -50,11 +58,13 @@ export function Header({
   return (
     <>
       {/* Slim Announcement Bar */}
-      <div className="bg-primary text-on-primary py-2 px-4 text-center">
-        <p className="font-label text-[11px] font-bold uppercase tracking-widest leading-[14px]">
-          {bannerMessage}
-        </p>
-      </div>
+      {bannerMessage && (
+        <div className="bg-primary text-on-primary py-2 px-4 text-center">
+          <p className="font-label text-[11px] font-bold uppercase tracking-widest leading-[14px]">
+            {bannerMessage}
+          </p>
+        </div>
+      )}
 
       {/* Sticky Navigation Bar */}
       <header className="sticky top-0 z-40 bg-surface-container-lowest border-b border-outline-variant">

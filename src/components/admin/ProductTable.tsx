@@ -320,9 +320,10 @@ export function ProductTable({
         onCancel={() => setPendingDeleteId(null)}
         onConfirm={() => {
           if (pendingDeleteId) {
-            onDelete(pendingDeleteId);
-            setSelectedIds((prev) => prev.filter((id) => id !== pendingDeleteId));
+            const targetId = pendingDeleteId;
             setPendingDeleteId(null);
+            onDelete(targetId);
+            setSelectedIds((prev) => prev.filter((id) => id !== targetId));
           }
         }}
       />
@@ -334,9 +335,12 @@ export function ProductTable({
         confirmLabel="Delete All Selected"
         onCancel={() => setPendingBulkDelete(false)}
         onConfirm={() => {
-          onBulkDelete(selectedIds);
-          setSelectedIds([]);
+          const idsToRemove = selectedIds.filter((id) => products.some((p) => p.id === id));
           setPendingBulkDelete(false);
+          if (idsToRemove.length > 0) {
+            onBulkDelete(idsToRemove);
+          }
+          setSelectedIds([]);
         }}
       />
     </div>

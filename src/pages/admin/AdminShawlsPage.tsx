@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Plus, Sparkles, X } from 'lucide-react';
 import { Product, formatRs } from '../../data/catalog';
 import { useStore } from '../../lib/storeContext';
@@ -29,8 +29,20 @@ export function AdminShawlsPage() {
   const [subFilter, setSubFilter] = useState('all');
   const [formOpen, setFormOpen] = useState(false);
   const [editingShawl, setEditingShawl] = useState<Product | null>(null);
-  const [preview3DShawl, setPreview3DShawl] = useState<Product | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [preview3DShawlId, setPreview3DShawlId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const preview3DShawl = useMemo(
+    () => (preview3DShawlId ? rawProducts.find((p) => p.id === preview3DShawlId) ?? null : null),
+    [rawProducts, preview3DShawlId],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const shawlProducts = useMemo(() => {
     const base = rawProducts.filter(
@@ -43,9 +55,10 @@ export function AdminShawlsPage() {
     });
   }, [rawProducts, subFilter]);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
+  const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   };
 
   const handleSave = (
@@ -112,9 +125,13 @@ export function AdminShawlsPage() {
       {toast && (
         <div
           role="status"
-          className="rounded bg-secondary-container text-on-secondary-container border border-outline-variant px-4 py-2.5 text-sm font-body"
+          className={`rounded border px-4 py-2.5 text-sm font-body ${
+            toast.isError
+              ? 'bg-error-container text-on-error-container border-error/30'
+              : 'bg-secondary-container text-on-secondary-container border-outline-variant'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
 
@@ -126,14 +143,25 @@ export function AdminShawlsPage() {
           setEditingShawl(p);
           setFormOpen(true);
         }}
-        onView={setPreview3DShawl}
+        onView={(p) => setPreview3DShawlId(p.id)}
         onDelete={(id) => {
-          deleteProduct(id);
-          showToast('Shawl removed from collection.');
+          try {
+            deleteProduct(id);
+            showToast('Shawl removed from collection.');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Failed to delete shawl.', true);
+          }
         }}
         onBulkDelete={(ids) => {
-          bulkDeleteProducts(ids);
-          showToast(`Removed ${ids.length} selected shawl(s).`);
+          try {
+            bulkDeleteProducts(ids);
+            showToast(`Removed ${ids.length} selected shawl(s).`);
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : 'Failed to delete selected shawls.',
+              true,
+            );
+          }
         }}
       />
 
@@ -155,7 +183,7 @@ export function AdminShawlsPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-scrim/60"
           role="dialog"
           aria-modal="true"
-          onClick={() => setPreview3DShawl(null)}
+          onClick={() => setPreview3DShawlId(null)}
         >
           <div
             className="w-full max-w-2xl bg-surface-container-lowest border border-outline-variant rounded-lg shadow-2xl overflow-hidden"
@@ -170,7 +198,7 @@ export function AdminShawlsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setPreview3DShawl(null)}
+                onClick={() => setPreview3DShawlId(null)}
                 aria-label="Close 3D preview"
                 className="w-8 h-8 rounded-full border border-outline-variant inline-flex items-center justify-center cursor-pointer"
               >

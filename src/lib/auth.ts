@@ -131,8 +131,12 @@ export async function configureInitialAdmin(params: {
   };
 
   if (isBrowser()) {
-    localStorage.setItem(STORAGE_KEYS.ADMIN_CONFIG, JSON.stringify(config));
-    localStorage.setItem(ADMIN_SEED_KEY, '1');
+    try {
+      localStorage.setItem(STORAGE_KEYS.ADMIN_CONFIG, JSON.stringify(config));
+      localStorage.setItem(ADMIN_SEED_KEY, '1');
+    } catch {
+      return { ok: false, error: 'Unable to persist admin credentials in browser storage.' };
+    }
   }
   return { ok: true };
 }
@@ -246,13 +250,20 @@ export async function loginAdmin(params: {
   };
 
   if (isBrowser()) {
-    const serialized = JSON.stringify(session);
-    if (params.rememberMe) {
-      localStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, serialized);
-      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
-    } else {
-      sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, serialized);
-      localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+    try {
+      const serialized = JSON.stringify(session);
+      if (params.rememberMe) {
+        localStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, serialized);
+        sessionStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+      } else {
+        sessionStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, serialized);
+        localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+      }
+    } catch {
+      return {
+        ok: false,
+        error: 'Unable to save login session to browser storage. Please check storage permissions.',
+      };
     }
   }
 

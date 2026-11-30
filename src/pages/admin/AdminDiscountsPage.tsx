@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Edit3, Percent, Plus, Trash2, X } from 'lucide-react';
 import { DiscountOffer } from '../../data/catalog';
 import { useStore } from '../../lib/storeContext';
@@ -18,11 +18,20 @@ export function AdminDiscountsPage() {
   const [active, setActive] = useState(true);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [pendingDelete, setPendingDelete] = useState<DiscountOffer | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3200);
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = (text: string, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   };
 
   const openCreate = () => {
@@ -35,10 +44,12 @@ export function AdminDiscountsPage() {
     setBannerText('Winter Atelier Offer · Limited Seasonal Markdowns Live');
     setActive(true);
     setSelectedProductIds([]);
+    setFormError(null);
     setModalOpen(true);
   };
 
   const openEdit = (d: DiscountOffer) => {
+    const validProductIds = new Set(rawProducts.map((p) => p.id));
     setEditingId(d.id);
     setTitle(d.title);
     setCode(d.code);
@@ -47,7 +58,8 @@ export function AdminDiscountsPage() {
     setExpiryDate(d.expiryDate);
     setBannerText(d.bannerText);
     setActive(d.active);
-    setSelectedProductIds(d.productIds);
+    setSelectedProductIds(d.productIds.filter((id) => validProductIds.has(id)));
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -59,21 +71,60 @@ export function AdminDiscountsPage() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const pct = Math.min(90, Math.max(1, Math.round(Number(percentage) || 10)));
+    const cleanTitle = title.trim();
+    const cleanCode = code.trim().toUpperCase();
+    const rawPct = Number(percentage);
+
+    if (!cleanTitle) {
+      setFormError('Campaign title is required.');
+      return;
+    }
+    if (!Number.isFinite(rawPct) || rawPct < 1 || rawPct > 90) {
+      setFormError('Discount percentage must be between 1% and 90%.');
+      return;
+    }
+    if (!cleanCode) {
+      setFormError('Promo code is required.');
+      return;
+    }
+    const dupCode = discounts.find(
+      (d) => d.id !== editingId && d.code.trim().toUpperCase() === cleanCode,
+    );
+    if (dupCode) {
+      setFormError(`Promo code "${cleanCode}" is already used by "${dupCode.title}".`);
+      return;
+    }
+    if (!startDate || !expiryDate) {
+      setFormError('Start date and expiry date are required.');
+      return;
+    }
+    if (expiryDate < startDate) {
+      setFormError('Expiry date cannot be earlier than the start date.');
+      return;
+    }
+
+    const validProductIds = new Set(rawProducts.map((p) => p.id));
+    const pct = Math.round(rawPct);
     const offer: DiscountOffer = {
       id: editingId || `disc-${Date.now()}`,
-      title: title.trim() || 'Seasonal Winter Offer',
-      code: code.trim().toUpperCase() || 'WINTER',
+      title: cleanTitle,
+      code: cleanCode,
       percentage: pct,
       startDate,
       expiryDate,
-      productIds: selectedProductIds,
-      bannerText: bannerText.trim() || `${pct}% Winter Atelier Offer Active`,
+      productIds: selectedProductIds.filter((id) => validProductIds.has(id)),
+      bannerText: bannerText.trim() || `${pct}% ${cleanTitle}`,
       active,
     };
-    upsertDiscount(offer);
-    setModalOpen(false);
-    showToast(`Saved "${offer.title}" (${offer.percentage}% OFF). Storefront prices updated.`);
+
+    try {
+      upsertDiscount(offer);
+      setFormError(null);
+      setModalOpen(false);
+      showToast(`Saved "${offer.title}" (${offer.percentage}% OFF). Storefront prices updated.`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save discount campaign.');
+    }
   };
 
   return (
@@ -97,9 +148,13 @@ export function AdminDiscountsPage() {
       {toast && (
         <div
           role="status"
-          className="rounded bg-secondary-container text-on-secondary-container border border-outline-variant px-4 py-2.5 text-sm font-body"
+          className={`rounded border px-4 py-2.5 text-sm font-body ${
+            toast.isError
+              ? 'bg-error-container text-on-error-container border-error/30'
+              : 'bg-secondary-container text-on-secondary-container border-outline-variant'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
 
@@ -145,7 +200,19 @@ export function AdminDiscountsPage() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => upsertDiscount({ ...d, active: !d.active })}
+                  onClick={() => {
+                    try {
+                      upsertDiscount({ ...d, active: !d.active });
+                      showToast(
+                        `${!d.active ? 'Activated' : 'Paused'} "${d.title}". Storefront updated.`,
+                      );
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : 'Unable to update discount.',
+                        true,
+                      );
+                    }
+                  }}
                   className="px-3 py-1.5 rounded border border-outline-variant font-label text-[11px] font-bold uppercase hover:border-primary cursor-pointer"
                 >
                   {d.active ? 'Pause' : 'Activate'}
@@ -198,7 +265,13 @@ export function AdminDiscountsPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            {formError && (
+              <div className="rounded bg-error-container text-on-error-container px-3 py-2 text-xs">
+                {formError}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="flex flex-col gap-1 sm:col-span-2">
                   <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
@@ -216,7 +289,7 @@ export function AdminDiscountsPage() {
 
                 <label className="flex flex-col gap-1">
                   <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
-                    Discount %
+                    Discount % *
                   </span>
                   <input
                     type="number"
@@ -233,10 +306,11 @@ export function AdminDiscountsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="flex flex-col gap-1">
                   <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
-                    Promo Code
+                    Promo Code *
                   </span>
                   <input
                     type="text"
+                    required
                     value={code}
                     onChange={(e) => setCode(e.target.value.toUpperCase())}
                     className="rounded bg-surface-container-low border border-outline-variant px-3 py-2 text-sm uppercase"
@@ -245,7 +319,7 @@ export function AdminDiscountsPage() {
 
                 <label className="flex flex-col gap-1">
                   <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
-                    Start Date
+                    Start Date *
                   </span>
                   <input
                     type="date"
@@ -257,7 +331,7 @@ export function AdminDiscountsPage() {
 
                 <label className="flex flex-col gap-1">
                   <span className="font-label text-xs font-bold uppercase text-on-surface-variant">
-                    Expiry Date
+                    Expiry Date *
                   </span>
                   <input
                     type="date"
@@ -340,9 +414,14 @@ export function AdminDiscountsPage() {
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete) {
-            deleteDiscount(pendingDelete.id);
-            setPendingDelete(null);
-            showToast('Discount campaign removed.');
+            try {
+              deleteDiscount(pendingDelete.id);
+              setPendingDelete(null);
+              showToast('Discount campaign removed.');
+            } catch (err) {
+              setPendingDelete(null);
+              showToast(err instanceof Error ? err.message : 'Unable to delete discount.', true);
+            }
           }
         }}
       />
